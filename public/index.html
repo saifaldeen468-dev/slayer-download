@@ -61,6 +61,7 @@
   <section class="dl-list" id="queue">
     <div class="list-head">
       <h2>Downloads</h2>
+      <span class="busy" id="busy" hidden></span>
       <button class="hist-btn" id="histBtn" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.6V12l3 1.8"/></svg>
         <span>History</span>
@@ -73,6 +74,7 @@
 
 <footer>
   <button class="status" id="statusBtn" type="button"><span class="dot" id="dot"></span><span id="statusText">Ready</span></button>
+  <button class="notify-btn" id="notifyBtn" type="button" hidden>Notify me</button>
   <span class="ver mono" id="ver"></span>
 </footer>
 
@@ -81,6 +83,12 @@
     <div class="sheet-head"><b id="sheetTitle">Quality</b><button id="sheetClose" type="button" aria-label="Close">×</button></div>
     <div class="modes" id="sheetModes"></div>
     <div class="qgrid" id="sheetQ"></div>
+    <div class="trimrow">
+      <span class="trimlabel">Trim</span>
+      <input id="trimStart" type="text" inputmode="numeric" placeholder="0:00" aria-label="Trim start" autocomplete="off">
+      <span class="trimdash">to</span>
+      <input id="trimEnd" type="text" inputmode="numeric" placeholder="end" aria-label="Trim end" autocomplete="off">
+    </div>
   </div>
 </div>
 

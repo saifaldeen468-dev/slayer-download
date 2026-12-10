@@ -4,6 +4,8 @@
 One process, no framework: this runs on free tiers with 256 MB of RAM, so every
 megabyte of runtime counts. yt-dlp does the extraction in a subprocess.
 """
+import base64
+import hashlib
 import json
 import os
 import queue
@@ -62,8 +64,35 @@ def save_status():
         pass
 
 
+DOWN_AFTER = 2          # consecutive real failures before a chip goes red
+FORGET_AFTER = 20 * 60  # quiet seconds after which a red chip goes back to neutral
+
+
+def platform_chip(platform_id):
+    st = PLATFORM_STATUS.get(platform_id) or {}
+    if not st:
+        return {"ok": None, "state": "unknown", "code": None}
+    age = int(time.time()) - int(st.get("at") or 0)
+    if st.get("ok"):
+        return {"ok": True, "state": "up", "code": None}
+    if age > FORGET_AFTER:
+        return {"ok": None, "state": "unknown", "code": None}
+    if int(st.get("fails") or 0) >= DOWN_AFTER:
+        return {"ok": False, "state": "down", "code": st.get("code")}
+    return {"ok": None, "state": "unknown", "code": st.get("code")}
+
+
 def mark(platform_id, ok, code=None):
-    PLATFORM_STATUS[platform_id] = {"ok": bool(ok), "code": code, "at": int(time.time())}
+    """Record a real request outcome. A platform only turns 'down' after two
+    consecutive failures, and it forgets them after 20 quiet minutes."""
+    prev = PLATFORM_STATUS.get(platform_id) or {}
+    now = int(time.time())
+    if ok:
+        st = {"ok": True, "code": None, "at": now, "fails": 0}
+    else:
+        fails = int(prev.get("fails") or 0) + 1 if not prev.get("ok") else 1
+        st = {"ok": False, "code": code, "at": now, "fails": fails}
+    PLATFORM_STATUS[platform_id] = st
     save_status()
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
@@ -94,6 +123,8 @@ def cookie_args(platform):
 def classify(text):
     t = (text or "").lower()
     rules = [
+        (r"unable to obtain file audio codec|does not have any audio|no audio",
+         "noaudio", "That video has no sound, so there is no MP3 to make. Download it as video."),
         (r"confirm you.?re not a bot|sign in to confirm", "ip_block",
          "The site refused this server (bot check). Needs cookies or a proxy."),
         (r"private video|video unavailable|not available|has been removed|does not exist|"
@@ -166,40 +197,201 @@ def shape(info, platform_id):
 
 
 YT_CLIENT = {"value": ""}
-YT_CLIENTS = ["", "tv_embedded", "web_safari", "mweb"]
+INFO_DIR = os.path.join(STATE_DIR, "info")
+INFO_TTL = 1800          # a resolved info file stays usable for 30 minutes
+RESOLVE_BUDGET = 34      # seconds for the whole client chain
+
+
+def info_path(url):
+    return os.path.join(INFO_DIR, hashlib.sha1(url.encode()).hexdigest()[:16] + ".json")
+
+
+def info_save(url, raw, client):
+    try:
+        os.makedirs(INFO_DIR, exist_ok=True)
+        fp = info_path(url)
+        with open(fp + ".tmp", "w") as f:
+            f.write(raw)
+        os.replace(fp + ".tmp", fp)
+        with open(fp + ".client", "w") as f:
+            f.write(client or "")
+    except Exception:
+        pass
+
+
+def info_usable(url):
+    """Returns (path, client) for a recent resolve, else (None, None)."""
+    fp = info_path(url)
+    try:
+        if os.path.isfile(fp) and time.time() - os.path.getmtime(fp) < INFO_TTL:
+            client = ""
+            if os.path.isfile(fp + ".client"):
+                with open(fp + ".client") as f:
+                    client = f.read().strip()
+            return fp, client
+    except Exception:
+        pass
+    return None, None
+
+
+def friendly(platform_id, code):
+    """Plain-English failure text per platform, instead of a generic error."""
+    table = {
+        ("youtube", "ip_block"): "YouTube is refusing our server right now. Try again in a few minutes.",
+        ("youtube", "auth"): "YouTube is asking this server to sign in. Try again shortly.",
+        ("youtube", "network"): "YouTube did not answer our server in time. Try again.",
+        ("youtube", "gone"): "That video is private, removed or region-locked.",
+        ("youtube", "noaudio"): "That video has no sound, so there is no MP3 to make.",
+        ("tiktok", "auth"): "TikTok is rate-limiting our server. Try again in a minute.",
+        ("tiktok", "gone"): "That TikTok post is private, deleted or region-locked.",
+        ("tiktok", "noaudio"): "That TikTok post has no sound, so there is no MP3 to make.",
+        ("instagram", "noaudio"): "That Instagram video has no sound, so there is no MP3 to make. Download it as video.",
+        ("instagram", "auth"): "Instagram wants a login for that post.",
+        ("instagram", "gone"): "That Instagram post is private or deleted.",
+        ("facebook", "auth"): "That Facebook video needs a login.",
+    }
+    return table.get((platform_id, code))
+YT_CLIENTS = ["", "tv_embedded", "android", "android_vr", "web_safari", "mweb", "ios", "tv_simply", "web_embedded"]
+
+
+def is_playlist_url(url):
+    try:
+        u = urllib.parse.urlparse(url)
+    except Exception:
+        return False
+    q = urllib.parse.parse_qs(u.query or "")
+    if u.path.rstrip("/").endswith("/playlist"):
+        return True
+    if "list" in q and "v" not in q:
+        return True
+    return False
+
+
+PLAYLIST_MAX = 25
+
+
+def resolve_playlist(url, platform_id):
+    """Expand a playlist link into individual items (capped)."""
+    cmd = [YTDLP, "--yes-playlist", "--flat-playlist", "--no-warnings", "--no-call-home",
+           "--socket-timeout", "15", "--playlist-end", str(PLAYLIST_MAX), "-J"]
+    cmd += cookie_args(platform_id) + [url]
+    code, out, err = run(cmd, timeout=40)
+    try:
+        with open("/tmp/sld-playlist.log", "a") as f:
+            f.write("code=%s out=%d err=%s\n" % (code, len(out), (err or "")[-200:].replace("\n", " ")))
+    except Exception:
+        pass
+    if code != 0:
+        return None
+    try:
+        info = json.loads(out)
+    except Exception:
+        return None
+    entries = info.get("entries") or []
+    if len(entries) < 2:
+        return None
+    items = []
+    for e in entries[:PLAYLIST_MAX]:
+        if not e:
+            continue
+        eu = e.get("url") or e.get("webpage_url")
+        if not eu and e.get("id"):
+            eu = ("https://www.youtube.com/watch?v=" + e["id"]) if platform_id == "youtube" else None
+        if not eu:
+            continue
+        items.append({"url": eu, "title": (e.get("title") or "untitled")[:200],
+                      "thumbnail": e.get("thumbnail") or ((e.get("thumbnails") or [{}])[-1].get("url") if e.get("thumbnails") else None),
+                      "duration": e.get("duration"), "id": e.get("id")})
+    if not items:
+        return None
+    return {"ok": True, "playlist": {"title": (info.get("title") or "Playlist")[:120],
+                                     "count": len(items),
+                                     "truncated": len(entries) >= PLAYLIST_MAX,
+                                     "items": items},
+            "platform": platform_id}
+
+
+def has_audio(info):
+    return any(f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")
+               for f in (info.get("formats") or []))
+
+
+def usable_media(media):
+    """A real result has at least one video quality we could actually download."""
+    for q in media.get("qualities") or []:
+        if (q.get("height") or 0) >= 144 and (q.get("ext") or "").lower() in ("mp4", "webm", "mkv", "mov"):
+            return True
+    return False
+
+
+def _try_client(url, platform_id, client, timeout=20):
+    cmd = [YTDLP, "--no-playlist", "--no-warnings", "--no-call-home", "--socket-timeout", "15",
+           "--ignore-no-formats-error", "-J"]
+    if client:
+        cmd += ["--extractor-args", "youtube:player_client=" + client]
+    cmd += cookie_args(platform_id) + [url]
+    return run(cmd, timeout=timeout)
 
 
 def resolve(url, platform_id):
+    """Walk the client chain, prefer a client that also yields audio, stop early."""
     clients = YT_CLIENTS if platform_id == "youtube" else [""]
+    deadline = time.time() + RESOLVE_BUDGET
     last = None
-    for client in clients:
-        cmd = [YTDLP, "--no-playlist", "--no-warnings", "--no-call-home", "--socket-timeout", "20", "-J"]
-        if client:
-            cmd += ["--extractor-args", "youtube:player_client=" + client]
-        cmd += cookie_args(platform_id) + [url]
-        # Short per-attempt budget: a hanging client must not eat the whole
-        # request, or the next client in the chain never gets a turn.
-        code, out, err = run(cmd, timeout=22)
+    fallback = None
+    fails = 0
+    attempts = [(c, False) for c in clients] + ([(clients[0], True)] if platform_id == "youtube" else [])
+    for client, retry in attempts:
+        if time.time() > deadline:
+            break
+        code, out, err = _try_client(url, platform_id, client, timeout=18)
         if code != 0:
             last = classify(err or out)
-            if last["code"] in ("ip_block", "auth", "network") and client != clients[-1]:
+            if last["code"] in ("ip_block", "auth", "network"):
+                fails += 1
+                if fails >= 2 and platform_id == "youtube":
+                    break
                 continue
-            if last["code"] != "gone":
-                mark(platform_id, False, last["code"])
+            # a failed lookup does not turn the chip red; only a real download does
             last["ok"] = False
+            last["message"] = friendly(platform_id, last["code"]) or last["message"]
             return last
         try:
-            media = shape(json.loads(out), platform_id)
+            info = json.loads(out)
+            media = shape(info, platform_id)
         except Exception:
-            return {"ok": False, "code": "unknown", "message": "Could not read that link."}
+            last = {"ok": False, "code": "unknown", "message": "Could not read that link."}
+            continue
         if not media["qualities"]:
-            return {"ok": False, "code": "gone", "message": "No downloadable file in that link."}
-        if platform_id == "youtube":
-            YT_CLIENT["value"] = client
+            last = {"ok": False, "code": "gone",
+                    "message": friendly(platform_id, "gone") or "No downloadable file in that link."}
+            continue
+        if platform_id == "youtube" and not usable_media(media):
+            last = {"ok": False, "code": "ip_block",
+                    "message": friendly(platform_id, "ip_block") or "YouTube is refusing our server right now."}
+            fails += 1
+            if fails >= 2:
+                break
+            continue
+        if platform_id == "youtube" and not has_audio(info):
+            if fallback is None or not fallback[3]:
+                fallback = (client, media, out, True)
+            last = {"ok": False, "code": "ip_block",
+                    "message": friendly(platform_id, "ip_block")}
+            continue
+        YT_CLIENT["value"] = client
+        info_save(url, out, client)
         mark(platform_id, True)
         return {"ok": True, "media": media}
-    last = last or {"code": "unknown", "message": "Something went wrong."}
+    if fallback:
+        client, media, out, muted = fallback
+        YT_CLIENT["value"] = client
+        info_save(url, out, client)
+        mark(platform_id, True)
+        return {"ok": True, "media": media, "mutedOnly": True}
+    last = last or {"ok": False, "code": "unknown", "message": "Something went wrong."}
     last["ok"] = False
+    last["message"] = friendly(platform_id, last["code"]) or last["message"]
     return last
 
 
@@ -219,17 +411,18 @@ JOBS = {}
 QUEUE = []
 LOCK = threading.Lock()
 ACTIVE = [0]
-MAX_ACTIVE = int(os.environ.get("SLD_MAX_ACTIVE", "1"))
+MAX_ACTIVE = int(os.environ.get("SLD_MAX_ACTIVE", "3"))
 JOB_TIMEOUT = int(os.environ.get("SLD_JOB_TIMEOUT", "480"))
 STALL_TIMEOUT = int(os.environ.get("SLD_STALL_TIMEOUT", "150"))
 FILE_TTL = 45 * 60
 PROG = re.compile(r"SLDPROG (\d+) (\d+|NA) (\d+|NA) ([\d.]+|NA) (\d+|NA)")
 
 
-def new_job(url, platform, mode, height, title):
+def new_job(url, platform, mode, height, title, trim=None):
     jid = "%08x%04x" % (int(time.time() * 1000) & 0xFFFFFFFF, hash(url) & 0xFFFF)
     job = {"id": jid, "url": url, "platform": platform, "mode": mode, "height": height,
            "title": title, "state": "queued", "progress": 0.0, "speed": None, "eta": None,
+           "trim": trim or {},
            "total": None, "size": None, "error": None, "file": None, "filename": None,
            "mime": None, "created": time.time()}
     with LOCK:
@@ -271,7 +464,12 @@ def _download(job):
            "download:SLDPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s "
            "%(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s"]
     cmd += cookie_args(job["platform"])
-    if job["platform"] == "youtube" and YT_CLIENT.get("value"):
+    ipath, iclient = info_usable(job["url"])
+    if ipath:
+        cmd += ["--load-info-json", ipath]   # skips a second full extraction
+        if iclient and job["platform"] == "youtube":
+            cmd += ["--extractor-args", "youtube:player_client=" + iclient]
+    elif job["platform"] == "youtube" and YT_CLIENT.get("value"):
         cmd += ["--extractor-args", "youtube:player_client=" + YT_CLIENT["value"]]
     ff = ["--ffmpeg-location", FFMPEG] if "/" in FFMPEG else []
     if job["mode"] == "audio":
@@ -334,6 +532,7 @@ def _download(job):
     if code != 0:
         job["state"] = "error"
         job["error"] = classify("\n".join(errbuf))
+        job["error"]["message"] = friendly(job["platform"], job["error"].get("code")) or job["error"]["message"]
         if job["error"].get("code") not in ("gone",):
             mark(job["platform"], False, job["error"].get("code") or "download_failed")
         if job["error"].get("code") == "unknown" and errbuf:
@@ -348,6 +547,23 @@ def _download(job):
         job["error"] = {"code": "unknown", "message": "The download finished but the file is missing."}
         return
     full = os.path.join(d, main)
+    tr = job.get("trim") or {}
+    if tr.get("end") and tr["end"] > tr.get("start", 0):
+        cut = os.path.join(d, "cut" + os.path.splitext(main)[1])
+        ff = FFMPEG if os.path.isfile(FFMPEG) else (shutil.which("ffmpeg") or "ffmpeg")
+        cmd2 = [ff, "-y", "-ss", str(tr.get("start") or 0), "-to", str(tr["end"]),
+                "-i", full, "-c", "copy", "-avoid_negative_ts", "make_zero", cut]
+        try:
+            subprocess.run(cmd2, capture_output=True, timeout=180)
+        except Exception:
+            pass
+        if os.path.isfile(cut) and os.path.getsize(cut) > 0:
+            try:
+                os.remove(full)
+            except Exception:
+                pass
+            main = os.path.basename(cut)
+            full = cut
     job["file"] = full
     job["size"] = os.path.getsize(full)
     job["filename"] = safe_name(job["title"] or "sld", main)
@@ -355,6 +571,129 @@ def _download(job):
     job["progress"] = 1.0
     job["state"] = "done"
     threading.Timer(FILE_TTL, lambda: cleanup(job["id"])).start()
+    try:
+        threading.Thread(target=notify_done, args=(dict(job),), daemon=True).start()
+    except Exception:
+        pass
+
+
+PUSH_FILE = os.path.join(STATE_DIR, "push.json")
+VAPID_FILE = os.path.join(STATE_DIR, "vapid.pem")
+VAPID_SUB = "mailto:saifaldeen468@gmail.com"
+
+
+def _b64url(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+
+
+def vapid_public_key():
+    """Return the application server key the browser subscribes with."""
+    try:
+        from py_vapid import Vapid
+    except Exception:
+        return None
+    try:
+        if not os.path.exists(VAPID_FILE):
+            os.makedirs(STATE_DIR, exist_ok=True)
+            v = Vapid()
+            v.generate_keys()
+            v.save_key(VAPID_FILE)
+        v = Vapid.from_file(VAPID_FILE)
+        pub = getattr(v, "public_key", None)
+        if pub is None:
+            return None
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        raw = pub.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+        return _b64url(raw)
+    except Exception:
+        return None
+
+
+def push_load():
+    try:
+        with open(PUSH_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def push_save(items):
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(PUSH_FILE + ".tmp", "w") as f:
+            json.dump(items[-40:], f)
+        os.replace(PUSH_FILE + ".tmp", PUSH_FILE)
+    except Exception:
+        pass
+
+
+def push_add(sub):
+    items = push_load()
+    if not isinstance(sub, dict) or not sub.get("endpoint"):
+        return False
+    items = [x for x in items if x.get("endpoint") != sub["endpoint"]]
+    items.append(sub)
+    push_save(items)
+    return True
+
+
+def push_send(title, body, url="/", tag="sld-download"):
+    try:
+        from pywebpush import webpush
+    except Exception:
+        return 0
+    subs = push_load()
+    if not subs:
+        return 0
+    sent = 0
+    dead = []
+    for sub in subs:
+        try:
+            webpush(subscription_info=sub,
+                    data=json.dumps({"title": title, "body": body, "url": url, "tag": tag}),
+                    vapid_private_key=VAPID_FILE,
+                    vapid_claims={"sub": VAPID_SUB},
+                    timeout=12)
+            sent += 1
+        except Exception as e:
+            txt = str(e)
+            if "410" in txt or "404" in txt or "Unauthorized" in txt:
+                dead.append(sub)
+    if dead:
+        push_save([x for x in push_load() if x not in dead])
+    return sent
+
+
+def notify_done(job):
+    name = job.get("filename") or "Your file"
+    size = job.get("size") or 0
+    body = "%s · %s" % (name[:60], ("%.1f MB" % (size / 1048576.0)) if size else "ready")
+    push_send("Download finished", body, "/", "sld-" + job["id"])
+
+
+def sweep_temp(max_age=3600):
+    """Remove job folders left behind by restarts (cleanup timers do not survive one)."""
+    base = tempfile.gettempdir()
+    now = time.time()
+    try:
+        names = os.listdir(base)
+    except Exception:
+        return
+    for name in names:
+        if not name.startswith("sld-"):
+            continue
+        full = os.path.join(base, name)
+        try:
+            if now - os.path.getmtime(full) > max_age:
+                shutil.rmtree(full, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def sweep_loop():
+    while True:
+        time.sleep(600)
+        sweep_temp()
 
 
 def cleanup(jid):
@@ -548,36 +887,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": not broken, "ytdlp": st["ytdlp"], "lastUpdate": st["lastUpdate"],
                                     "lastUpdateCheck": st["lastCheck"], "lastRollback": st["lastRollback"],
                                     "canary": st["canary"], "broken": broken,
-                                    "platforms": [{"id": p["id"], "name": p["name"],
-                                                   "ok": PLATFORM_STATUS.get(p["id"], {}).get("ok", True),
-                                                   "code": PLATFORM_STATUS.get(p["id"], {}).get("code")}
+                                    "platforms": [dict(id=p["id"], name=p["name"], **platform_chip(p["id"]))
                                                   for p in PLATFORMS]})
-        if path == "/api/net":
-            return self._json(200, net_info())
-        if path.startswith("/api/probe"):
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            client = (q.get("client") or [""])[0]
-            url = (q.get("url") or [""])[0]
-            if client not in PROBE_CLIENTS:
-                return self._json(400, {"ok": False, "message": "client not allowed", "allowed": PROBE_CLIENTS})
-            if not re.match(r"^https://(www\.)?(youtube\.com|youtu\.be|tiktok\.com)/", url):
-                return self._json(400, {"ok": False, "message": "url not allowed"})
-            cmd = [YTDLP, "--no-playlist", "--no-warnings", "--socket-timeout", "20", "-J"]
-            if client:
-                cmd += ["--extractor-args", "youtube:player_client=" + client]
-            cmd.append(url)
-            t0 = time.time()
-            code, out, err = run(cmd, timeout=75)
-            res = {"ok": code == 0, "code": code, "client": client, "secs": round(time.time() - t0, 1),
-                   "err": (err or "")[-500:]}
-            if code == 0:
-                try:
-                    info = json.loads(out)
-                    res["title"] = info.get("title")
-                    res["heights"] = sorted({f.get("height") for f in (info.get("formats") or []) if f.get("height")}, reverse=True)[:8]
-                except Exception:
-                    pass
-            return self._json(200, res)
+        if path == "/api/push/key":
+            return self._json(200, {"ok": True, "key": vapid_public_key()})
         if path == "/api/platforms":
             return self._json(200, {"platforms": [{"id": p["id"], "name": p["name"]} for p in PLATFORMS]})
         if path.startswith("/api/job/"):
@@ -600,10 +913,23 @@ class Handler(BaseHTTPRequestHandler):
             if not p:
                 return self._json(400, {"ok": False, "code": "unsupported",
                                         "message": "That link is not from a supported site."})
-            res = resolve(url, p["id"])
+            res = None
+            if is_playlist_url(url) or p["id"] == "instagram":
+                res = resolve_playlist(url, p["id"])
+            if res is None:
+                res = resolve(url, p["id"])
             res["platform"] = p["id"]
             res["platformName"] = p["name"]
             return self._json(200 if res.get("ok") else 422, res)
+        if path == "/api/push/key":
+            return self._json(200, {"ok": True, "key": vapid_public_key()})
+        if path == "/api/push/subscribe":
+            data = self._body()
+            ok = push_add(data.get("subscription") or data)
+            return self._json(200 if ok else 400, {"ok": ok})
+        if path == "/api/push/test":
+            n = push_send("Slayer Downloader", "Notifications are on. This is a test.", "/", "sld-test")
+            return self._json(200, {"ok": n > 0, "sent": n})
         if path == "/api/download":
             data = self._body()
             url = (data.get("url") or "").strip()
@@ -611,7 +937,14 @@ class Handler(BaseHTTPRequestHandler):
             if not p:
                 return self._json(400, {"ok": False, "code": "unsupported", "message": "That link is not supported."})
             mode = data.get("mode") if data.get("mode") in ("video", "muted", "audio") else "video"
-            job = new_job(url, p["id"], mode, int(data.get("height") or 0) or None, data.get("title") or "")
+            trim = data.get("trim") or {}
+            try:
+                trim = {"start": float(trim.get("start") or 0), "end": float(trim.get("end") or 0)}
+            except Exception:
+                trim = {}
+            if not (trim.get("end") and trim["end"] > trim.get("start", 0)):
+                trim = {}
+            job = new_job(url, p["id"], mode, int(data.get("height") or 0) or None, data.get("title") or "", trim)
             return self._json(200, {"ok": True, "job": job_view(job)})
         return self._json(404, {"ok": False, "message": "not found"})
 
@@ -713,9 +1046,12 @@ def main():
         daemon_threads = True
         allow_reuse_address = True
 
+    sweep_temp(600)
+    threading.Thread(target=sweep_loop, daemon=True).start()
     srv = Server((HOST, PORT), Handler)
     print("SLD listening on http://%s:%d" % (HOST, PORT), flush=True)
     srv.serve_forever()
+
 
 
 if __name__ == "__main__":

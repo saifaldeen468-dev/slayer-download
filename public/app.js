@@ -49,7 +49,7 @@ const MODES = [
   { id: 'audio', label: 'MP3' },
 ];
 
-const state = { items: [], queue: [], running: false, health: null, sheet: null };
+const state = { items: [], queue: [], active: 0, limit: 3, health: null, sheet: null };
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 function fmtBytes(n) {
@@ -86,11 +86,13 @@ function fileName(item) {
 function renderPlatforms() {
   const box = $('platforms');
   const list = (state.health && state.health.platforms) || [];
-  const ok = {};
-  list.forEach((p) => { ok[p.id] = p.ok !== false; });
+  const st = {};
+  list.forEach((p) => { st[p.id] = p.state || (p.ok === false ? 'down' : (p.ok === true ? 'up' : 'unknown')); });
   box.innerHTML = ORDER.map((id) => {
-    const off = ok[id] === false;
-    return `<span class="plat${off ? ' off' : ''}" title="${NAMES[id]}${off ? ' — not working right now' : ''}">${LOGOS[id]}</span>`;
+    const s2 = st[id] || 'unknown';
+    const cls = s2 === 'down' ? ' off' : (s2 === 'unknown' ? ' quiet' : '');
+    const note = s2 === 'down' ? ' — not working right now' : (s2 === 'unknown' ? '' : '');
+    return `<span class="plat${cls}" title="${NAMES[id]}${note}">${LOGOS[id]}</span>`;
   }).join('');
 }
 
@@ -98,7 +100,7 @@ async function health() {
   try {
     const h = await (await fetch('/api/health', { cache: 'no-store' })).json();
     state.health = h;
-    const ok = h.ok && !(h.broken || []).length;
+    const ok = !(h.platforms || []).some((p) => p.state === 'down');
     $('dot').classList.toggle('bad', !ok);
     $('statusText').textContent = ok ? 'Ready' : 'Degraded';
     if ($('ver')) $('ver').textContent = h.ytdlp ? `yt-dlp ${h.ytdlp}` : '';
@@ -128,9 +130,13 @@ function rowHtml(item) {
   else if (item.status === 'error') { metaL = `<span class="err">${esc(item.error || 'Failed')}</span>`; }
   else if (item.status === 'stopped') { metaL = 'Stopped'; }
   else if (item.status === 'done') { metaL = '100%'; metaR = `<span class="ok">Completed</span>`; }
-  else if (item.status === 'running') { metaL = pct + '%'; metaR = fmtSpeed(item.speed) || fmtBytes(item.total); }
+  else if (item.status === 'running') {
+    metaL = pct > 0 ? pct + '%' : 'Preparing…';
+    metaR = pct > 0 ? (fmtSpeed(item.speed) || fmtBytes(item.total)) : '';
+  }
   else if (item.status === 'queued') { metaL = 'Waiting…'; }
   else if (item.status === 'ready') { metaL = item.height ? item.height + 'p' : 'Best'; }
+  if (item.trim && item.status !== 'done') metaR = `<span class="ok">Trim ${fmtClock(item.trim.start)}–${fmtClock(item.trim.end)}</span>`;
 
   const qlabel = item.mode === 'audio' ? 'MP3' : (item.height ? item.height + 'p' : 'Best');
   const qbtn = item.media ? `<button class="qbtn" data-q="${item.key}">${qlabel}</button>` : '';
@@ -151,6 +157,7 @@ function render() {
   const box = $('items');
   box.innerHTML = state.items.map(rowHtml).join('');
   $('empty').hidden = state.items.length > 0;
+  renderBusy();
 }
 
 function update(key) {
@@ -158,6 +165,7 @@ function update(key) {
   if (!item) return;
   const el = document.querySelector(`.row[data-key="${key}"]`);
   if (el) el.outerHTML = rowHtml(item); else render();
+  renderBusy();
 }
 
 // ---------------------------------------------------------------- resolve + download
@@ -180,6 +188,23 @@ async function start() {
     try {
       const r = await fetch('/api/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
       const data = await r.json();
+      if (data.ok && data.playlist && data.playlist.items && data.playlist.items.length) {
+        const pl = data.playlist;
+        const idx = state.items.indexOf(item);
+        if (idx >= 0) state.items.splice(idx, 1);
+        const rows = pl.items.map((it, n) => ({
+          key: 'p' + Date.now() + n + Math.random().toString(36).slice(2, 5),
+          url: it.url, platform: detect(it.url) || item.platform,
+          media: { title: it.title, thumbnail: it.thumbnail, duration: it.duration, qualities: [], playlist: pl.title },
+          mode: 'video', height: 0, status: 'ready', progress: 0, speed: null, total: null,
+          jobId: null, saveUrl: null, error: null,
+        }));
+        state.items.splice(Math.max(0, idx), 0, ...rows);
+        render();
+        hint.textContent = `Playlist: ${pl.count}${pl.truncated ? '+' : ''} videos added to the queue.`;
+        rows.forEach((r) => enqueue(r));
+        continue;
+      }
       if (data.ok && data.media) {
         item.media = data.media;
         item.height = (data.media.qualities && data.media.qualities[0]) ? data.media.qualities[0].height : 0;
@@ -206,14 +231,23 @@ function enqueue(item) {
   pump();
 }
 
-async function pump() {
-  if (state.running) return;
-  const key = state.queue.shift();
-  if (!key) return;
-  const item = state.items.find((i) => i.key === key);
-  if (!item || item.status !== 'queued') return pump();
-  state.running = true;
-  try { await run(item); } finally { state.running = false; pump(); }
+function pump() {
+  while (state.active < state.limit && state.queue.length) {
+    const key = state.queue.shift();
+    const item = state.items.find((i) => i.key === key);
+    if (!item || item.status !== 'queued') continue;
+    state.active += 1;
+    run(item).finally(() => { state.active = Math.max(0, state.active - 1); pump(); });
+  }
+  renderBusy();
+}
+
+function renderBusy() {
+  const el = $('busy');
+  if (!el) return;
+  const n = state.active;
+  el.hidden = n === 0;
+  el.textContent = n === 1 ? '1 downloading' : n + ' downloading at once';
 }
 
 async function run(item) {
@@ -222,7 +256,7 @@ async function run(item) {
   try {
     const r = await fetch('/api/download', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: item.url, mode: item.mode, height: item.height, title: (item.media && item.media.title) || '' }),
+      body: JSON.stringify({ url: item.url, mode: item.mode, height: item.height, title: (item.media && item.media.title) || '', trim: item.trim || null }),
     });
     const data = await r.json();
     if (!data.ok || !data.job) throw new Error((data.error && data.error.message) || 'Could not start the download.');
@@ -270,6 +304,18 @@ function poll(item) {
 }
 
 // ---------------------------------------------------------------- quality sheet
+function parseTime(v) {
+  if (!v) return 0;
+  const parts = String(v).trim().split(':').map((x) => parseFloat(x) || 0);
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return parts[0] * 3600 + parts[1] * 60 + parts[2];
+}
+function fmtClock(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const m = Math.floor(sec / 60), s2 = sec % 60;
+  return m + ':' + String(s2).padStart(2, '0');
+}
 function openSheet(key) {
   const item = state.items.find((i) => i.key === key);
   if (!item || !item.media) return;
@@ -277,6 +323,9 @@ function openSheet(key) {
   $('sheetTitle').textContent = 'Quality · ' + NAMES[item.platform];
   $('sheetModes').innerHTML = MODES.map((m) => `<button data-mode="${m.id}" class="${item.mode === m.id ? 'on' : ''}">${m.label}</button>`).join('');
   paintSheetQualities(item);
+  const tr = item.trim || {};
+  $('trimStart').value = tr.start ? fmtClock(tr.start) : '';
+  $('trimEnd').value = tr.end ? fmtClock(tr.end) : '';
   $('sheet').hidden = false;
 }
 function paintSheetQualities(item) {
@@ -285,6 +334,16 @@ function paintSheetQualities(item) {
   $('sheetQ').innerHTML = qs.map((q) => `<button data-h="${q.height}" class="${item.height === q.height ? 'on' : ''}">${q.label || q.height + 'p'}</button>`).join('')
     || '<button class="on">Best available</button>';
 }
+function readTrim() {
+  const item = state.items.find((i) => i.key === state.sheet);
+  if (!item) return;
+  const a = parseTime($('trimStart').value), b = parseTime($('trimEnd').value);
+  if (b > a && b > 0) item.trim = { start: a, end: b }; else item.trim = null;
+  update(item.key);
+}
+$('trimStart').addEventListener('input', readTrim);
+$('trimEnd').addEventListener('input', readTrim);
+
 function closeSheet() { $('sheet').hidden = true; state.sheet = null; }
 
 document.addEventListener('click', (e) => {
@@ -464,6 +523,72 @@ async function saveItem(key) {
   }
 }
 
+// ---------------------------------------------------------------- shared link
+// An iOS Shortcut (or any app) can open the app with ?url=<link>; start it straight away.
+function sharedLink() {
+  const q = new URLSearchParams(location.search);
+  const raw = q.get('url') || q.get('text') || (location.hash ? location.hash.slice(1) : '');
+  if (!raw) return null;
+  const m = decodeURIComponent(raw).match(/https?:\/\/[^\s"'<>]+/);
+  return m ? m[0] : null;
+}
+
+// ---------------------------------------------------------------- notifications
+const PUSH = { on: false, reg: null };
+
+function pushButton(on) {
+  const b = $('notifyBtn');
+  if (!b) return;
+  b.hidden = false;
+  PUSH.on = on;
+  b.textContent = on ? 'Notifications on' : 'Notify me';
+  b.classList.toggle('on', on);
+}
+
+async function pushSetup() {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
+  try {
+    PUSH.reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+  } catch { return; }
+  let sub = null;
+  try { sub = await PUSH.reg.pushManager.getSubscription(); } catch {}
+  pushButton(!!sub);
+}
+
+async function pushEnable() {
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('Notifications are blocked. Allow them in Settings › Slayer Downloader.', 8000); return; }
+    const reg = await navigator.serviceWorker.ready;
+    const k = (await (await fetch('/api/push/key', { cache: 'no-store' })).json()).key;
+    if (!k) { toast('Notifications are not available right now.', 6000); return; }
+    const pad = (x) => (x + '='.repeat((4 - (x.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = atob(pad(k));
+    const key = new Uint8Array([...raw].map((c) => c.charCodeAt(0)));
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    const r = await fetch('/api/push/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON() }) });
+    if (!r.ok) throw new Error('save failed');
+    pushButton(true);
+    toast('Notifications on. You will hear about a download when it finishes.', 6000);
+    fetch('/api/push/test', { method: 'POST' }).catch(() => {});
+  } catch (e) {
+    toast('Could not turn on notifications. On iPhone, add the app to your home screen first.', 8000);
+  }
+}
+
+function boot() {
+  health();
+  pushSetup();
+  const shared = sharedLink();
+  if (shared) {
+    $('url').value = shared;
+    history.replaceState(null, '', location.pathname);
+    start();
+  }
+}
+
 // ---------------------------------------------------------------- wiring
 $('goBtn').addEventListener('click', start);
 $('url').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); start(); } });
@@ -474,6 +599,7 @@ $('pasteBtn').addEventListener('click', async () => {
     if (text) { $('url').value = text.trim(); start(); }
   } catch { $('url').focus(); $('hint').textContent = 'Press Ctrl/⌘+V to paste.'; }
 });
+$('notifyBtn').addEventListener('click', () => { if (!PUSH.on) pushEnable(); });
 $('histBtn').addEventListener('click', openHistory);
 $('histClose').addEventListener('click', () => { $('histSheet').hidden = true; });
 $('histClear').addEventListener('click', () => { histWrite([]); renderHistory(); });
@@ -514,6 +640,6 @@ $('statusBtn').addEventListener('click', async () => {
   setTimeout(() => { if (!deferred && !isIOS && !standalone()) btn.hidden = true; }, 4000);
 })();
 
-health();
 render();
+boot();
 setInterval(health, 60000);

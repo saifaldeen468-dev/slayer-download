@@ -73,6 +73,7 @@ main{position:relative; z-index:1; max-width:560px; margin:0 auto}
 }
 .plat svg{width:26px;height:26px;display:block}
 .plat.off{opacity:.38}
+.plat.quiet{opacity:.72}
 
 /* download list */
 .dl-list h2{font-size:20px;font-weight:800;margin:6px 0 12px}
@@ -257,3 +258,19 @@ footer{max-width:560px;margin:18px auto 0;display:flex;align-items:center;justif
   background:rgba(52,211,153,.14);border:1px solid rgba(52,211,153,.4);color:var(--green)}
 .hact.again{background:rgba(255,255,255,.05);border-color:var(--line);color:var(--muted)}
 .hempty{color:var(--dim);font-size:13px;padding:14px 0 4px}
+
+.busy{font-size:12px;font-weight:600;color:#8b93a7;background:rgba(255,255,255,.05);
+border:1px solid rgba(255,255,255,.08);padding:3px 8px;border-radius:999px;margin-left:8px;
+align-self:center;white-space:nowrap}
+
+.trimrow{display:flex;align-items:center;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid rgba(255,255,255,.08)}
+.trimlabel{font-size:13px;font-weight:600;color:#8b93a7;margin-right:2px}
+.trimrow input{width:64px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);color:#fff;
+border-radius:9px;padding:7px 9px;font:inherit;font-size:14px;text-align:center}
+.trimrow input::placeholder{color:#5d6579}
+.trimdash{font-size:12px;color:#6b7488}
+
+.notify-btn{margin-left:auto;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);
+color:#cfd6e6;border-radius:999px;padding:5px 11px;font:inherit;font-size:12px;font-weight:600}
+.notify-btn.on{color:#0d1220;background:#7ef0b2;border-color:#7ef0b2}
+.notify-btn[hidden]{display:none}
