@@ -412,14 +412,26 @@ def resolve(url, platform_id):
 
 
 def selector(mode, height):
+    """Format string for a job.
+
+    With sound we take a combined stream first: sites like TikTok already ship
+    audio inside the mp4, and merging a separate mp3 into an mp4 produces a file
+    iPhone plays silently. Merging is only used when the audio is AAC/m4a.
+    """
     if mode == "audio":
         return "ba/b"
     if mode == "muted":
         return "bv*[height<=%d]/b[height<=%d]" % (height, height) if height else "bv*/b"
     if height:
-        return ("bv*[height<=%d][ext=mp4]+ba[ext=m4a]/bv*[height<=%d]+ba/b[height<=%d]/b[height<=%d]"
-                % (height, height, height, height))
-    return "bv*+ba/b"
+        return ("bv*[height<=%d][vcodec^=avc1]+ba[ext=m4a]/"
+                "bv*[height<=%d][vcodec^=avc1]+ba/"
+                "b[height<=%d][acodec!=none][vcodec!=none]/"
+                "bv*[height<=%d][vcodec^=avc1]/"
+                "bv*[vcodec^=avc1]/"
+                "bv*[height<=%d]"
+                % (height, height, height, height, height))
+    return ("bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/"
+            "b[acodec!=none][vcodec!=none]/bv*[vcodec^=avc1]/bv*+ba[ext=m4a]/bv*")
 
 
 # --------------------------------------------------------------------- jobs
@@ -580,6 +592,50 @@ def _download(job):
                 pass
             main = os.path.basename(cut)
             full = cut
+    # A "with sound" download that came out silent is a bug, not a result.
+    # iPhone cannot play VP9/AV1 inside mp4, and Instagram only serves those
+    # for reels. Convert to H.264 so the file actually plays on his phone.
+    try:
+        pre = ffprobe_streams(full)
+        vcodec = (pre.get("video") or "").lower()
+        if vcodec.startswith(("vp9", "vp09", "av01", "av1")):
+            fixed = os.path.join(d, "h264.mp4")
+            ff = FFMPEG if os.path.isfile(FFMPEG) else (shutil.which("ffmpeg") or "ffmpeg")
+            acopy = ["-c:a", "copy"] if (pre.get("audio") or "").lower() in ("aac", "mp3") else (
+                ["-c:a", "aac", "-b:a", "128k"] if pre.get("audio") else ["-an"])
+            # the free plan kills ffmpeg above a small memory ceiling, so keep
+            # it single-threaded, scale to 1280 and encode light
+            cmd3 = [ff, "-y", "-v", "error", "-threads", "1", "-i", full,
+                    "-vf", "scale=-2:'min(1280,ih)'",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-threads", "1",
+                    "-movflags", "+faststart"] + acopy + [fixed]
+            rr = subprocess.run(cmd3, capture_output=True, timeout=600)
+            try:
+                with open("/tmp/sld-transcode.log", "a") as lf:
+                    lf.write("rc=%s err=%s\n" % (rr.returncode, (rr.stderr or b"")[-300:].decode("utf-8", "replace")))
+            except Exception:
+                pass
+            post = ffprobe_streams(fixed) if os.path.isfile(fixed) else {}
+            if post.get("video") in ("h264", "hevc") and os.path.getsize(fixed) > 1024:
+                os.remove(full)
+                main = "h264.mp4"
+                full = fixed
+    except Exception:
+        pass
+    if job["mode"] != "muted":
+        try:
+            probe = ffprobe_streams(full)
+            if not probe.get("audio") and not source_has_audio(job["url"]):
+                job["note"] = "This source gave us no sound for that clip."
+            if not probe.get("audio") and source_has_audio(job["url"]):
+                job["error"] = {"code": "noaudio",
+                                "message": "That file came out without sound. Try a lower quality."}
+                job["state"] = "error"
+                shutil.rmtree(d, ignore_errors=True)
+                return
+            job["audio"] = probe["audio"]
+        except Exception:
+            pass
     job["file"] = full
     job["size"] = os.path.getsize(full)
     job["filename"] = safe_name(job["title"] or "sld", main)
@@ -687,6 +743,41 @@ def notify_done(job):
     push_send("Download finished", body, "/", "sld-" + job["id"])
 
 
+def source_has_audio(url):
+    """Did the source itself offer an audio stream? Unknown counts as yes only
+    when we have no cached info, so a genuinely silent clip is not failed."""
+    ipath, _client = info_usable(url)
+    if not ipath:
+        return False
+    try:
+        with open(ipath) as f:
+            info = json.load(f)
+    except Exception:
+        return False
+    return has_audio(info)
+
+
+def ffprobe_streams(path):
+    """Which codecs are really inside the finished file.
+
+    Uses `ffmpeg -i` and reads its stderr, so it needs no separate ffprobe
+    binary (the free host has ffmpeg only, and PATH is not guaranteed).
+    """
+    ff = FFMPEG if os.path.isfile(FFMPEG) else (shutil.which("ffmpeg") or "ffmpeg")
+    out = subprocess.run([ff, "-hide_banner", "-i", path], capture_output=True, timeout=60)
+    text = (out.stderr or b"").decode("utf-8", "replace")
+    res = {"video": None, "audio": None}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("Stream #"):
+            continue
+        if " Audio: " in line and not res["audio"]:
+            res["audio"] = line.split(" Audio: ", 1)[1].split(",")[0].split(" ")[0].strip()
+        elif " Video: " in line and not res["video"]:
+            res["video"] = line.split(" Video: ", 1)[1].split(",")[0].split(" ")[0].strip()
+    return res
+
+
 def sweep_temp(max_age=3600):
     """Remove job folders left behind by restarts (cleanup timers do not survive one)."""
     base = tempfile.gettempdir()
@@ -779,7 +870,7 @@ def job_selector(job):
 def job_view(job):
     return {"id": job["id"], "state": job["state"], "progress": job["progress"],
             "speed": job["speed"], "eta": job["eta"], "total": job["total"],
-            "error": job["error"], "filename": job["filename"], "size": job["size"],
+            "error": job["error"], "filename": job["filename"], "size": job["size"], "note": job.get("note"),
             "downloadUrl": ("/download/" + job["id"]) if job["state"] == "done" else None}
 
 
@@ -1019,8 +1110,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", job["mime"])
         self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
+        inline = "inline=1" in (self.path or "")
         self.send_header("Content-Disposition",
-                         'attachment; filename="sld.%s"; filename*=UTF-8\'\'%s' % (ext, name))
+                         ('inline; filename="sld.%s"' if inline else 'attachment; filename="sld.%s"')
+                         % ext + "; filename*=UTF-8''%s" % name)
         self.send_header("Cache-Control", "no-store")
         self.send_header("Access-Control-Allow-Origin", "*")
         if partial:

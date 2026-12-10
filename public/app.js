@@ -123,7 +123,7 @@ function rowHtml(item) {
   const tick = item.status === 'done' ? '<span class="tick">✓</span>' : '';
   const pct = Math.round((item.progress || 0) * 100);
   let right = '';
-  if (item.status === 'done') right = `<button class="act save pill" data-save="${item.key}" aria-label="Save to Photos or Files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v10M8 10.5 12 15l4-4.5"/><path d="M5 19h14"/></svg><span>Save</span></button>`;
+  if (item.status === 'done') right = `<div class="acts"><button class="act save pill" data-save="${item.key}" aria-label="Save to Photos or Files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v10M8 10.5 12 15l4-4.5"/><path d="M5 19h14"/></svg><span>Save</span></button><a class="act open pill" href="${item.saveUrl}?inline=1" target="_blank" rel="noopener" aria-label="Open the file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></svg><span>Open</span></a></div>`;
   else if (item.status === 'running' || item.status === 'queued') right = `<button class="act" data-stop="${item.key}" aria-label="Stop"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="6" width="3.4" height="12" rx="1.4"/><rect x="13.6" y="6" width="3.4" height="12" rx="1.4"/></svg></button>`;
   else if (item.status === 'error' || item.status === 'stopped') right = `<button class="act" data-remove="${item.key}" aria-label="Remove">×</button>`;
 
@@ -131,7 +131,7 @@ function rowHtml(item) {
   if (item.status === 'resolving') { metaL = 'Reading link…'; }
   else if (item.status === 'error') { metaL = `<span class="err">${esc(item.error || 'Failed')}</span>`; }
   else if (item.status === 'stopped') { metaL = 'Stopped'; }
-  else if (item.status === 'done') { metaL = '100%'; metaR = `<span class="ok">Completed</span>`; }
+  else if (item.status === 'done') { metaL = '100%'; metaR = item.note ? `<span class="warn">${esc(item.note)}</span>` : `<span class="ok">Completed</span>`; }
   else if (item.status === 'running') {
     metaL = pct > 0 ? pct + '%' : 'Preparing…';
     metaR = pct > 0 ? (fmtSpeed(item.speed) || fmtBytes(item.total)) : '';
@@ -281,6 +281,7 @@ function poll(item) {
         item.progress = job.progress || 0;
         item.speed = job.speed || null;
         item.total = job.total || (job.size || null);
+        item.note = job.note || null;
         if (job.state === 'done') {
           item.status = 'done';
           item.progress = 1;

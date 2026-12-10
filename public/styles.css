@@ -274,3 +274,10 @@ border-radius:9px;padding:7px 9px;font:inherit;font-size:14px;text-align:center}
 color:#cfd6e6;border-radius:999px;padding:5px 11px;font:inherit;font-size:12px;font-weight:600}
 .notify-btn.on{color:#0d1220;background:#7ef0b2;border-color:#7ef0b2}
 .notify-btn[hidden]{display:none}
+
+.acts{display:flex;align-items:center;gap:6px}
+.act.open.pill{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.16);color:#dbe2f0;
+text-decoration:none;display:inline-flex;align-items:center;gap:4px}
+.act.open.pill svg{width:13px;height:13px}
+
+.warn{color:#f0b46a}
