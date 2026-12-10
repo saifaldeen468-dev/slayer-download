@@ -1,0 +1,10 @@
+services:
+  sld:
+    build: .
+    container_name: sld
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    volumes: ["./data:/data"]
+    environment:
+      SLD_STATE_DIR: /data
+      SLD_COOKIE_DIR: /data/cookies

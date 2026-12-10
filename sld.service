@@ -1,0 +1,18 @@
+[Unit]
+Description=Slayer download (SLD)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/sld
+ExecStart=/usr/bin/node server.mjs
+Restart=always
+RestartSec=3
+Environment=PORT=8080
+Environment=SLD_STATE_DIR=/var/lib/sld
+Environment=SLD_COOKIE_DIR=/var/lib/sld/cookies
+StateDirectory=sld
+
+[Install]
+WantedBy=multi-user.target
