@@ -35,6 +35,7 @@ PLATFORMS = [
     {"id": "instagram", "name": "Instagram", "hosts": ["instagram.com", "instagr.am"]},
     {"id": "pinterest", "name": "Pinterest", "hosts": ["pinterest.com", "pin.it", "pinterest.co.uk", "pinterest.de"]},
     {"id": "facebook", "name": "Facebook", "hosts": ["facebook.com", "fb.watch", "fb.com", "fb.me", "m.facebook.com"]},
+    {"id": "twitter", "name": "X", "hosts": ["x.com", "twitter.com", "t.co", "mobile.twitter.com"]},
 ]
 
 # Per-platform reachability, learned from real resolve attempts and kept on
@@ -249,8 +250,23 @@ def friendly(platform_id, code):
         ("instagram", "auth"): "Instagram wants a login for that post.",
         ("instagram", "gone"): "That Instagram post is private or deleted.",
         ("facebook", "auth"): "That Facebook video needs a login.",
+        ("twitter", "auth"): "X wants a login for that post. Try a public post, or send me the link to check.",
+        ("twitter", "gone"): "That X post is deleted, private or has no video.",
+        ("twitter", "unsupported"): "That X post has no video or photo to download.",
+        ("twitter", "noaudio"): "That X video has no sound, so there is no MP3 to make.",
     }
-    return table.get((platform_id, code))
+    msg = table.get((platform_id, code))
+    if msg:
+        return msg
+    # never let a raw "Something went wrong" reach a row
+    return {
+        "youtube": "YouTube refused that link. Try again in a few minutes.",
+        "tiktok": "TikTok did not give us that post. It may be private or rate-limited.",
+        "instagram": "Instagram did not give us that post. It may be private or need a login.",
+        "pinterest": "Pinterest did not give us that pin.",
+        "facebook": "Facebook did not give us that video.",
+        "twitter": "X did not give us that post. It may be private or need a login.",
+    }.get(platform_id)
 YT_CLIENTS = ["", "tv_embedded", "android", "android_vr", "web_safari", "mweb", "ios", "tv_simply", "web_embedded"]
 
 

@@ -31,15 +31,17 @@ const HOSTS = {
   facebook: ['facebook.com', 'fb.watch', 'fb.com', 'fb.me'],
   pinterest: ['pinterest.com', 'pin.it'],
   tiktok: ['tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'],
+  twitter: ['x.com', 'twitter.com', 't.co'],
 };
-const NAMES = { instagram: 'Instagram', youtube: 'YouTube', facebook: 'Facebook', pinterest: 'Pinterest', tiktok: 'TikTok' };
-const ORDER = ['instagram', 'youtube', 'facebook', 'pinterest', 'tiktok'];
+const NAMES = { instagram: 'Instagram', youtube: 'YouTube', facebook: 'Facebook', pinterest: 'Pinterest', tiktok: 'TikTok', twitter: 'X' };
+const ORDER = ['instagram', 'youtube', 'facebook', 'pinterest', 'tiktok', 'twitter'];
 
 const LOGOS = {
   instagram: '<svg viewBox="0 0 24 24" fill="none" stroke="url(#ig)" stroke-width="2"><defs><linearGradient id="ig" x1="2" y1="22" x2="22" y2="2"><stop offset="0" stop-color="#FDCB52"/><stop offset=".35" stop-color="#F55B4E"/><stop offset=".7" stop-color="#C837AB"/><stop offset="1" stop-color="#6A5CFF"/></linearGradient></defs><rect x="3" y="3" width="18" height="18" rx="5.6"/><circle cx="12" cy="12" r="4.2"/><circle cx="17.3" cy="6.7" r="1.2" fill="url(#ig)" stroke="none"/></svg>',
   youtube: '<svg viewBox="0 0 24 24"><path fill="#FF0033" d="M21.6 7.2a2.8 2.8 0 0 0-2-2C17.9 4.8 12 4.8 12 4.8s-5.9 0-7.6.4a2.8 2.8 0 0 0-2 2A29 29 0 0 0 2 12a29 29 0 0 0 .4 4.8 2.8 2.8 0 0 0 2 2c1.7.4 7.6.4 7.6.4s5.9 0 7.6-.4a2.8 2.8 0 0 0 2-2A29 29 0 0 0 22 12a29 29 0 0 0-.4-4.8Z"/><path fill="#fff" d="M10 15.4V8.6l5.8 3.4-5.8 3.4Z"/></svg>',
   facebook: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#1877F2"/><path fill="#fff" d="M15.1 12.6h-2.2V20h-3v-7.4H8.2V10h1.7V8.4c0-1.9 1.1-3 2.9-3 .8 0 1.6.1 1.6.1v1.9h-1c-1 0-1.3.6-1.3 1.2V10h2.4l-.4 2.6Z"/></svg>',
   pinterest: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#E60023"/><path fill="#fff" d="M12.2 5.4c-3.5 0-5.6 2.3-5.6 4.8 0 1.2.6 2.6 1.7 3 .2.1.3 0 .3-.1l.2-.8c0-.1 0-.2-.1-.3-.4-.5-.7-1.3-.7-2.1 0-2.1 1.6-4 4.2-4 2.3 0 3.7 1.4 3.7 3.3 0 2.5-1.1 4.6-2.7 4.6-.9 0-1.6-.8-1.4-1.7.3-1.1.8-2.3.8-3.1 0-.7-.4-1.3-1.2-1.3-1 0-1.7 1-1.7 2.3 0 .8.3 1.4.3 1.4l-1.1 4.6c-.3 1.3 0 2.9 0 3.1 0 .1.2.2.3.1.1-.1 1.4-1.7 1.8-3.2l.6-2.1c.3.6 1.2 1.1 2.1 1.1 2.8 0 4.6-2.5 4.6-5.8 0-2.5-2.1-4.8-5.2-4.8Z"/></svg>',
+  twitter: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#0f1419"/><path fill="#fff" d="M16.9 6.5h1.9l-4.2 4.8 4.9 6.2h-3.8l-3-3.7-3.4 3.7H6.4l4.5-5.1L6.2 6.5h3.9l2.7 3.4 3.1-3.4Zm-.7 9.9h1L9.6 7.5h-1l7.6 8.9Z"/></svg>',
   tiktok: '<svg viewBox="0 0 24 24"><path fill="#25F4EE" d="M14.5 3h2.2c.2 1.6 1.2 3 2.8 3.4v2.3c-1.2 0-2.3-.4-3.2-1v5.9a5.6 5.6 0 1 1-5.6-5.6c.3 0 .5 0 .8.1v2.4a3.2 3.2 0 1 0 2.4 3.1V3Z"/><path fill="#FE2C55" d="M15.3 3H17.5c.2 1.6 1.2 3 2.8 3.4v2.3c-1.2 0-2.3-.4-3.2-1v5.9a5.6 5.6 0 1 1-5.6-5.6c.3 0 .5 0 .8.1v2.4a3.2 3.2 0 1 0 2.4 3.1V3Z" opacity=".65"/><path fill="#fff" d="M14.9 3h2.2c.2 1.6 1.2 3 2.8 3.4v2.3c-1.2 0-2.3-.4-3.2-1v5.9a5.6 5.6 0 1 1-5.6-5.6c.3 0 .5 0 .8.1v2.4a3.2 3.2 0 1 0 2.4 3.1V3Z" opacity=".55"/></svg>',
 };
 
