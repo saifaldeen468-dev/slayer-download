@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: sld
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerfilePath: ./Dockerfile
+    dockerCommand: /app/start.sh
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: SLD_STATE_DIR
+        value: /tmp/sld
+      - key: SLD_COOKIE_DIR
+        value: /tmp/sld/cookies

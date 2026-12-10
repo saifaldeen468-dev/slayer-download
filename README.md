@@ -1,3 +1,14 @@
+---
+title: Slayer download
+emoji: "🗡"
+colorFrom: gray
+colorTo: green
+sdk: docker
+app_port: 8080
+pinned: false
+short_description: Video and audio downloader
+---
+
 # Slayer download (SLD)
 
 فيديو وصوت من يوتيوب، تيك توك، إنستجرام، بينترست — الصق الرابط، اختار الجودة، نزّل.

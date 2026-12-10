@@ -1,7 +1,7 @@
 // Slayer download (SLD) — HTTP server. No npm dependencies on purpose:
 // fewer moving parts to break on a small box.
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detect, resolveUrl, platforms } from './lib/extract.mjs';
@@ -144,7 +144,22 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// Cookies can arrive as env vars (SLD_COOKIES_YOUTUBE, SLD_COOKIES_TIKTOK, ...)
+// because a free host has an ephemeral disk. Written out before first use.
+async function materializeCookies() {
+  const dir = process.env.SLD_COOKIE_DIR || '/data/cookies';
+  try {
+    await mkdir(dir, { recursive: true });
+    for (const [k, v] of Object.entries(process.env)) {
+      const m = /^SLD_COOKIES_([A-Z]+)$/.exec(k);
+      if (!m || !v) continue;
+      await writeFile(path.join(dir, `${m[1].toLowerCase()}.txt`), v);
+    }
+  } catch {}
+}
+
 server.listen(PORT, HOST, async () => {
+  await materializeCookies();
   console.log(`SLD listening on http://${HOST}:${PORT}`);
   selfupdate.start().catch((e) => console.error('selfupdate:', e.message));
 });
