@@ -6,7 +6,13 @@
 <meta name="theme-color" content="#08090C" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>Slayer download</title>
+<title>Slayer download — نزّل فيديو أو صوت من أي رابط</title>
+<meta name="description" content="الصق رابط من يوتيوب أو تيك توك أو إنستجرام أو بينترست، اختار الجودة، ونزّل فيديو بالصوت أو بدون صوت أو MP3." />
+<meta property="og:title" content="Slayer download" />
+<meta property="og:description" content="الصق الرابط. اختار الجودة. نزّل." />
+<meta property="og:image" content="/og.png" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary_large_image" />
 <link rel="stylesheet" href="/styles.css" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <meta name="apple-mobile-web-app-title" content="SLD" />
@@ -19,15 +25,13 @@
 <div class="grain" aria-hidden="true"></div>
 
 <header class="top">
-  <div class="brand">
-    <span class="mark" aria-hidden="true">
-      <svg viewBox="0 0 32 32" fill="none"><path d="M9 25 L23 7" stroke="currentColor" stroke-width="4.4" stroke-linecap="round"/><path d="M23 25 L9 7" stroke="currentColor" stroke-width="2" stroke-linecap="round" opacity=".45"/></svg>
-    </span>
+  <a class="brand" href="/" aria-label="Slayer download">
+    <img class="logo-mark" src="/icon.svg" alt="" width="36" height="36" />
     <span class="wordmark">
       <b>SLD</b>
       <i>slayer download</i>
     </span>
-  </div>
+  </a>
   <button class="status" id="statusBtn" type="button" aria-label="حالة الخدمة">
     <span class="dot" id="dot"></span><span id="statusText">جاهز</span>
   </button>
@@ -35,16 +39,16 @@
 
 <main>
   <section class="hero">
-    <h1>الصق الرابط.<br /><span>اختار الجودة.</span> نزّل.</h1>
-    <p class="sub">يوتيوب، تيك توك، إنستجرام، بينترست — فيديو بالصوت، بدون صوت، أو صوت MP3.</p>
+    <h1>الصق. <span>اختار.</span> نزّل.</h1>
+    <p class="sub">حط رابط أو أكتر — يوتيوب، تيك توك، إنستجرام، بينترست. فيديو بالصوت، بدون صوت، أو MP3.</p>
   </section>
 
   <section class="card input-card" id="inputCard">
     <label class="field">
-      <span class="field-label">الرابط</span>
+      <span class="field-label">الروابط <em id="count"></em></span>
       <div class="field-row">
-        <input id="url" type="url" inputmode="url" dir="ltr" autocomplete="off" spellcheck="false"
-               placeholder="https://..." aria-label="رابط الفيديو" />
+        <textarea id="url" rows="1" dir="ltr" inputmode="url" autocomplete="off" spellcheck="false"
+                  placeholder="https://… رابط في كل سطر" aria-label="روابط الفيديو"></textarea>
         <button class="paste" id="pasteBtn" type="button" aria-label="لصق">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8"/></svg>
         </button>
@@ -65,47 +69,17 @@
     <p class="hint" id="hint"></p>
   </section>
 
-
   <button class="install" id="installBtn" type="button" hidden>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v10M8 9l4 4 4-4"/><path d="M5 15v3a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-3"/></svg>
     <span>أضف للشاشة الرئيسية</span>
   </button>
 
-  <section class="card result" id="result" hidden>
-    <div class="media">
-      <div class="thumb" id="thumb"></div>
-      <div class="meta">
-        <div class="badge" id="badge">YouTube</div>
-        <h2 id="title">—</h2>
-        <p class="by" id="by"></p>
-      </div>
+  <section class="queue" id="queue" hidden>
+    <div class="queue-head">
+      <h2>قائمة التحميل <span class="pill" id="qCount">0</span></h2>
+      <button class="ghost" id="dlAll" type="button" hidden>نزّل الكل</button>
     </div>
-
-    <div class="seg" role="tablist" aria-label="نوع التنزيل">
-      <button class="seg-btn on" data-mode="video" role="tab" aria-selected="true">فيديو بالصوت</button>
-      <button class="seg-btn" data-mode="muted" role="tab" aria-selected="false">بدون صوت</button>
-      <button class="seg-btn" data-mode="audio" role="tab" aria-selected="false">صوت MP3</button>
-    </div>
-
-    <div class="qualities" id="qualities" role="radiogroup" aria-label="الجودة"></div>
-
-    <button class="go primary" id="dlBtn" type="button">
-      <span class="go-label">نزّل</span>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
-    </button>
-  </section>
-
-  <section class="card progress" id="progressCard" hidden>
-    <div class="pbar"><i id="pfill"></i></div>
-    <div class="prow">
-      <span id="pstate">جاري التنزيل…</span>
-      <span id="ppct" class="mono">0%</span>
-    </div>
-    <p class="pmeta mono" id="pmeta"></p>
-    <a class="go save" id="saveBtn" hidden>
-      <span class="go-label">احفظ الملف</span>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M6 11l6 6 6-6M4 21h16"/></svg>
-    </a>
+    <div id="items"></div>
   </section>
 </main>
 

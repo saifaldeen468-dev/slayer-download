@@ -132,21 +132,37 @@ def shape(info, platform_id):
             "hasAudioOnly": bool(audio) or bool(qualities), "qualities": qualities}
 
 
+YT_CLIENT = {"value": ""}
+YT_CLIENTS = ["", "tv_embedded", "web_safari", "mweb"]
+
+
 def resolve(url, platform_id):
-    cmd = [YTDLP, "--no-playlist", "--no-warnings", "--no-call-home", "--socket-timeout", "20", "-J"]
-    cmd += cookie_args(platform_id) + [url]
-    code, out, err = run(cmd, timeout=90)
-    if code != 0:
-        e = classify(err or out)
-        e["ok"] = False
-        return e
-    try:
-        media = shape(json.loads(out), platform_id)
-    except Exception:
-        return {"ok": False, "code": "unknown", "message": "مقدرتش أقرا بيانات الرابط."}
-    if not media["qualities"]:
-        return {"ok": False, "code": "gone", "message": "مفيش ملف قابل للتنزيل في الرابط ده."}
-    return {"ok": True, "media": media}
+    clients = YT_CLIENTS if platform_id == "youtube" else [""]
+    last = None
+    for client in clients:
+        cmd = [YTDLP, "--no-playlist", "--no-warnings", "--no-call-home", "--socket-timeout", "20", "-J"]
+        if client:
+            cmd += ["--extractor-args", "youtube:player_client=" + client]
+        cmd += cookie_args(platform_id) + [url]
+        code, out, err = run(cmd, timeout=90)
+        if code != 0:
+            last = classify(err or out)
+            if last["code"] in ("ip_block", "auth") and client != clients[-1]:
+                continue
+            last["ok"] = False
+            return last
+        try:
+            media = shape(json.loads(out), platform_id)
+        except Exception:
+            return {"ok": False, "code": "unknown", "message": "مقدرتش أقرا بيانات الرابط."}
+        if not media["qualities"]:
+            return {"ok": False, "code": "gone", "message": "مفيش ملف قابل للتنزيل في الرابط ده."}
+        if platform_id == "youtube":
+            YT_CLIENT["value"] = client
+        return {"ok": True, "media": media}
+    last = last or {"code": "unknown", "message": "حصل خطأ غير متوقع."}
+    last["ok"] = False
+    return last
 
 
 def selector(mode, height):
@@ -217,6 +233,8 @@ def _download(job):
            "download:SLDPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s "
            "%(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s"]
     cmd += cookie_args(job["platform"])
+    if job["platform"] == "youtube" and YT_CLIENT.get("value"):
+        cmd += ["--extractor-args", "youtube:player_client=" + YT_CLIENT["value"]]
     ff = ["--ffmpeg-location", FFMPEG] if "/" in FFMPEG else []
     if job["mode"] == "audio":
         cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"] + ff
