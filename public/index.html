@@ -1,106 +1,95 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<meta name="theme-color" content="#08090C" />
+<meta name="theme-color" content="#0A0E17" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<title>Slayer download — نزّل فيديو أو صوت من أي رابط</title>
-<meta name="description" content="الصق رابط من يوتيوب أو تيك توك أو إنستجرام أو بينترست، اختار الجودة، ونزّل فيديو بالصوت أو بدون صوت أو MP3." />
-<meta property="og:title" content="Slayer download" />
-<meta property="og:description" content="الصق الرابط. اختار الجودة. نزّل." />
+<title>Slayer Downloader — video &amp; audio from any link</title>
+<meta name="description" content="Paste a link from Instagram, YouTube, Facebook, Pinterest or TikTok and download it in the quality you want." />
+<meta property="og:title" content="Slayer Downloader" />
+<meta property="og:description" content="Paste. Pick. Download." />
 <meta property="og:image" content="/og.png" />
 <meta property="og:type" content="website" />
 <meta name="twitter:card" content="summary_large_image" />
 <link rel="stylesheet" href="/styles.css" />
 <link rel="manifest" href="/manifest.webmanifest" />
-<meta name="apple-mobile-web-app-title" content="SLD" />
+<meta name="apple-mobile-web-app-title" content="Slayer" />
 <meta name="mobile-web-app-capable" content="yes" />
-<link rel="icon" href="/icon.svg" type="image/svg+xml" />
 <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
 </head>
 <body>
-<div class="grain" aria-hidden="true"></div>
+<div class="splash" id="splash">
+  <div class="sp-stage">
+    <span class="sp-ring r1"></span><span class="sp-ring r2"></span><span class="sp-ring r3"></span>
+    <span class="sp-bolt b1"></span><span class="sp-bolt b2"></span><span class="sp-bolt b3"></span>
+    <img class="sp-mark" src="/slayer-mark.png" alt="Slayer Downloader" />
+  </div>
+  <div class="sp-word"><b>Slayer</b><i>Downloader</i></div>
+  <div class="sp-track"><i id="spBar"></i></div>
+  <div class="sp-pct" id="spPct">Loading… 0%</div>
+  <div class="sp-foot"><b>Fast &amp; Secure Media Downloader</b><span>Starting Application…</span></div>
+</div>
+<div class="glow" aria-hidden="true"></div>
 
-<header class="top">
-  <a class="brand" href="/" aria-label="Slayer download">
-    <img class="logo-mark" src="/icon.svg" alt="" width="36" height="36" />
-    <span class="wordmark">
-      <b>SLD</b>
-      <i>slayer download</i>
-    </span>
-  </a>
-  <button class="status" id="statusBtn" type="button" aria-label="حالة الخدمة">
-    <span class="dot" id="dot"></span><span id="statusText">جاهز</span>
-  </button>
+<header class="brand">
+  <img class="mark" src="/slayer-mark.png" alt="" width="110" height="148" />
+  <div class="wordmark">
+    <b>Slayer</b>
+    <i>Downloader</i>
+  </div>
 </header>
 
 <main>
-  <section class="hero">
-    <h1>الصق. <span>اختار.</span> نزّل.</h1>
-    <p class="sub">حط رابط أو أكتر — يوتيوب، تيك توك، إنستجرام، بينترست. فيديو بالصوت، بدون صوت، أو MP3.</p>
-  </section>
-
-  <section class="card input-card" id="inputCard">
-    <label class="field">
-      <span class="field-label">الروابط <em id="count"></em></span>
-      <div class="field-row">
-        <textarea id="url" rows="1" dir="ltr" inputmode="url" autocomplete="off" spellcheck="false"
-                  placeholder="https://… رابط في كل سطر" aria-label="روابط الفيديو"></textarea>
-        <button class="paste" id="pasteBtn" type="button" aria-label="لصق">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8"/></svg>
-        </button>
-      </div>
-    </label>
-
-    <div class="platforms" id="platforms" aria-live="polite">
-      <span class="chip" data-p="youtube">YouTube</span>
-      <span class="chip" data-p="tiktok">TikTok</span>
-      <span class="chip" data-p="instagram">Instagram</span>
-      <span class="chip" data-p="pinterest">Pinterest</span>
-    </div>
-
-    <button class="go" id="goBtn" type="button">
-      <span class="go-label">هات الجودات</span>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M6 13l6 6 6-6"/></svg>
+  <section class="bar" id="bar">
+    <svg class="lead" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M10.6 13.4a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7l-1.6 1.6"/><path d="M13.4 10.6a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.6-1.6"/></svg>
+    <input id="url" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Paste video link" aria-label="Video link" />
+    <button class="paste" id="pasteBtn" type="button" aria-label="Paste from clipboard">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8"/></svg>
     </button>
-    <p class="hint" id="hint"></p>
+    <button class="dl" id="goBtn" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19h14"/></svg>
+      <span class="go-label">Download</span>
+    </button>
   </section>
+  <p class="hint" id="hint"></p>
 
-  <button class="install" id="installBtn" type="button" hidden>
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v10M8 9l4 4 4-4"/><path d="M5 15v3a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-3"/></svg>
-    <span>أضف للشاشة الرئيسية</span>
-  </button>
+  <nav class="plats" id="platforms" aria-label="Supported platforms"></nav>
 
-  <section class="queue" id="queue" hidden>
-    <div class="queue-head">
-      <h2>قائمة التحميل <span class="pill" id="qCount">0</span></h2>
-      <button class="ghost" id="dlAll" type="button" hidden>نزّل الكل</button>
-    </div>
+  <section class="dl-list" id="queue">
+    <h2>Downloads</h2>
     <div id="items"></div>
+    <p class="empty" id="empty">Nothing here yet. Paste a link above.</p>
   </section>
 </main>
 
 <footer>
-  <span>SLD — slayer download</span>
+  <button class="status" id="statusBtn" type="button"><span class="dot" id="dot"></span><span id="statusText">Ready</span></button>
   <span class="ver mono" id="ver"></span>
 </footer>
 
-<script src="/app.js"></script>
+<div class="sheet" id="sheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head"><b id="sheetTitle">Quality</b><button id="sheetClose" type="button" aria-label="Close">×</button></div>
+    <div class="modes" id="sheetModes"></div>
+    <div class="qgrid" id="sheetQ"></div>
+  </div>
+</div>
 
 <div class="ios-tip" id="iosTip" hidden>
   <div class="ios-tip-card">
-    <b>خلّيها على شاشتك</b>
+    <b>Keep it on your home screen</b>
     <ol>
-      <li>اضغط زر المشاركة <svg class="share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V3M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg> تحت في سفاري</li>
-      <li>اختار <b>«إضافة إلى الشاشة الرئيسية»</b></li>
-      <li>اضغط <b>«إضافة»</b></li>
+      <li>Tap Share <svg class="share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V3M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg> in Safari</li>
+      <li>Choose <b>“Add to Home Screen”</b></li>
+      <li>Tap <b>“Add”</b></li>
     </ol>
-    <button class="ios-tip-close" id="iosTipClose" type="button">تمام</button>
-    <span class="ios-tip-arrow" aria-hidden="true">&#8964;</span>
+    <button class="ios-tip-close" id="iosTipClose" type="button">Got it</button>
   </div>
 </div>
+<button class="install" id="installBtn" type="button" hidden>Add to home screen</button>
+<script src="/app.js"></script>
 </body>
 </html>

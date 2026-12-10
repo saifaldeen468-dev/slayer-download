@@ -31,7 +31,39 @@ PLATFORMS = [
     {"id": "tiktok", "name": "TikTok", "hosts": ["tiktok.com", "vm.tiktok.com", "vt.tiktok.com"]},
     {"id": "instagram", "name": "Instagram", "hosts": ["instagram.com", "instagr.am"]},
     {"id": "pinterest", "name": "Pinterest", "hosts": ["pinterest.com", "pin.it", "pinterest.co.uk", "pinterest.de"]},
+    {"id": "facebook", "name": "Facebook", "hosts": ["facebook.com", "fb.watch", "fb.com", "fb.me", "m.facebook.com"]},
 ]
+
+# Per-platform reachability, learned from real resolve attempts and kept on
+# disk so the logo row under the link box shows only what actually works.
+STATUS_FILE = os.path.join(STATE_DIR, "platforms.json")
+PLATFORM_STATUS = {}
+
+
+def load_status():
+    try:
+        with open(STATUS_FILE) as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            PLATFORM_STATUS.update(data)
+    except Exception:
+        pass
+
+
+def save_status():
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        tmp = STATUS_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(PLATFORM_STATUS, f)
+        os.replace(tmp, STATUS_FILE)
+    except Exception:
+        pass
+
+
+def mark(platform_id, ok, code=None):
+    PLATFORM_STATUS[platform_id] = {"ok": bool(ok), "code": code, "at": int(time.time())}
+    save_status()
 TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
          ".png": "image/png", ".ico": "image/x-icon",
@@ -62,19 +94,19 @@ def classify(text):
     t = (text or "").lower()
     rules = [
         (r"confirm you.?re not a bot|sign in to confirm", "ip_block",
-         "المنصة رافضة السيرفر (تحقق بشري). الحل: كوكيز أو بروكسي."),
+         "The site refused this server (bot check). Needs cookies or a proxy."),
         (r"private video|video unavailable|not available|has been removed|does not exist|"
-         r"no video formats found|unable to find|404|410", "gone", "المحتوى غير متاح أو محذوف."),
+         r"no video formats found|unable to find|404|410", "gone", "That content is gone or private."),
         (r"login required|log in|rate.?limit|429|too many requests|blocked", "auth",
-         "المنصة طلبت تسجيل دخول أو حدّدت عدد الطلبات."),
-        (r"unsupported url|no suitable extractor", "unsupported", "الرابط غير مدعوم."),
+         "The site wants a login, or it rate-limited us."),
+        (r"unsupported url|no suitable extractor", "unsupported", "That link is not supported."),
         (r"timed out|timeout|temporary failure|connection reset|getaddrinfo|name or service",
-         "network", "مشكلة شبكة مؤقتة. جرّب تاني."),
+         "network", "Network problem. Try again."),
     ]
     for pat, code, msg in rules:
         if re.search(pat, t):
             return {"code": code, "message": msg}
-    return {"code": "unknown", "message": "حصل خطأ غير متوقع."}
+    return {"code": "unknown", "message": "Something went wrong."}
 
 
 def run(cmd, timeout=None):
@@ -119,13 +151,13 @@ def shape(info, platform_id):
         if cand:
             f = cand[0]
             h = f.get("height") or 0
-            qualities.append({"height": h, "label": ("%dp" % h) if h else (f.get("format_note") or "أفضل جودة متاحة"),
+            qualities.append({"height": h, "label": ("%dp" % h) if h else (f.get("format_note") or "best available"),
                               "fps": f.get("fps"), "ext": f.get("ext") or "mp4", "size": pick_size(f),
                               "hasAudio": f.get("acodec") != "none"})
 
     audio_size = max([pick_size(f) or 0 for f in audio], default=0) or None
     return {"platform": platform_id, "id": info.get("id"),
-            "title": (info.get("title") or info.get("description") or "بدون عنوان")[:300],
+            "title": (info.get("title") or info.get("description") or "untitled")[:300],
             "uploader": info.get("uploader") or info.get("channel") or info.get("uploader_id"),
             "thumbnail": info.get("thumbnail"), "duration": info.get("duration"),
             "isLive": bool(info.get("is_live")), "audioSize": audio_size,
@@ -149,18 +181,21 @@ def resolve(url, platform_id):
             last = classify(err or out)
             if last["code"] in ("ip_block", "auth") and client != clients[-1]:
                 continue
+            if last["code"] != "gone":
+                mark(platform_id, False, last["code"])
             last["ok"] = False
             return last
         try:
             media = shape(json.loads(out), platform_id)
         except Exception:
-            return {"ok": False, "code": "unknown", "message": "مقدرتش أقرا بيانات الرابط."}
+            return {"ok": False, "code": "unknown", "message": "Could not read that link."}
         if not media["qualities"]:
-            return {"ok": False, "code": "gone", "message": "مفيش ملف قابل للتنزيل في الرابط ده."}
+            return {"ok": False, "code": "gone", "message": "No downloadable file in that link."}
         if platform_id == "youtube":
             YT_CLIENT["value"] = client
+        mark(platform_id, True)
         return {"ok": True, "media": media}
-    last = last or {"code": "unknown", "message": "حصل خطأ غير متوقع."}
+    last = last or {"code": "unknown", "message": "Something went wrong."}
     last["ok"] = False
     return last
 
@@ -269,7 +304,7 @@ def _download(job):
                     pass
                 job["state"] = "error"
                 job["error"] = {"code": "timeout",
-                                "message": "التنزيل خد وقت أطول من اللازم. جرّب جودة أقل أو رابط تاني."}
+                                "message": "The download took too long. Try a lower quality or another link."}
                 shutil.rmtree(d, ignore_errors=True)
                 return
             continue
@@ -303,7 +338,7 @@ def _download(job):
     main = next((f for f in files if re.search(r"\.(mp4|mp3|m4a|webm|mov|mkv|jpg|png)$", f, re.I)), None) or (files[0] if files else None)
     if not main:
         job["state"] = "error"
-        job["error"] = {"code": "unknown", "message": "التنزيل خلص لكن الملف مش موجود."}
+        job["error"] = {"code": "unknown", "message": "The download finished but the file is missing."}
         return
     full = os.path.join(d, main)
     job["file"] = full
@@ -453,13 +488,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"ok": not broken, "ytdlp": st["ytdlp"], "lastUpdate": st["lastUpdate"],
                                     "lastUpdateCheck": st["lastCheck"], "lastRollback": st["lastRollback"],
                                     "canary": st["canary"], "broken": broken,
-                                    "platforms": [{"id": p["id"], "name": p["name"]} for p in PLATFORMS]})
+                                    "platforms": [{"id": p["id"], "name": p["name"],
+                                                   "ok": PLATFORM_STATUS.get(p["id"], {}).get("ok", True),
+                                                   "code": PLATFORM_STATUS.get(p["id"], {}).get("code")}
+                                                  for p in PLATFORMS]})
         if path == "/api/platforms":
             return self._json(200, {"platforms": [{"id": p["id"], "name": p["name"]} for p in PLATFORMS]})
         if path.startswith("/api/job/"):
             job = JOBS.get(path.rsplit("/", 1)[-1])
             if not job:
-                return self._json(404, {"ok": False, "message": "مفيش مهمة بالرقم ده."})
+                return self._json(404, {"ok": False, "message": "No such job."})
             return self._json(200, {"ok": True, "job": job_view(job)})
         if path.startswith("/download/"):
             return self._serve_file(path.rsplit("/", 1)[-1])
@@ -471,11 +509,11 @@ class Handler(BaseHTTPRequestHandler):
             data = self._body()
             url = (data.get("url") or "").strip()
             if not url:
-                return self._json(400, {"ok": False, "code": "bad", "message": "محتاج رابط."})
+                return self._json(400, {"ok": False, "code": "bad", "message": "A link is required."})
             p = detect(url)
             if not p:
                 return self._json(400, {"ok": False, "code": "unsupported",
-                                        "message": "الرابط ده مش من يوتيوب أو تيك توك أو إنستجرام أو بينترست."})
+                                        "message": "That link is not from a supported site."})
             res = resolve(url, p["id"])
             res["platform"] = p["id"]
             res["platformName"] = p["name"]
@@ -485,7 +523,7 @@ class Handler(BaseHTTPRequestHandler):
             url = (data.get("url") or "").strip()
             p = detect(url)
             if not p:
-                return self._json(400, {"ok": False, "code": "unsupported", "message": "الرابط غير مدعوم."})
+                return self._json(400, {"ok": False, "code": "unsupported", "message": "That link is not supported."})
             mode = data.get("mode") if data.get("mode") in ("video", "muted", "audio") else "video"
             job = new_job(url, p["id"], mode, int(data.get("height") or 0) or None, data.get("title") or "")
             return self._json(200, {"ok": True, "job": job_view(job)})
@@ -573,6 +611,7 @@ def materialize_cookies():
 def main():
     materialize_cookies()
     os.makedirs(STATE_DIR, exist_ok=True)
+    load_status()
     threading.Thread(target=HEALTH.loop, daemon=True).start()
     class Server(ThreadingHTTPServer):
         address_family = socket.AF_INET6 if ":" in HOST else socket.AF_INET
