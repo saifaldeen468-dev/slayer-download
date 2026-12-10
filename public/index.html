@@ -59,7 +59,13 @@
   <nav class="plats" id="platforms" aria-label="Supported platforms"></nav>
 
   <section class="dl-list" id="queue">
-    <h2>Downloads</h2>
+    <div class="list-head">
+      <h2>Downloads</h2>
+      <button class="hist-btn" id="histBtn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="8.4"/><path d="M12 7.6V12l3 1.8"/></svg>
+        <span>History</span>
+      </button>
+    </div>
     <div id="items"></div>
     <p class="empty" id="empty">Nothing here yet. Paste a link above.</p>
   </section>
@@ -75,6 +81,19 @@
     <div class="sheet-head"><b id="sheetTitle">Quality</b><button id="sheetClose" type="button" aria-label="Close">×</button></div>
     <div class="modes" id="sheetModes"></div>
     <div class="qgrid" id="sheetQ"></div>
+  </div>
+</div>
+
+<div class="sheet hist" id="histSheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head">
+      <b>Download history</b>
+      <div class="hist-actions">
+        <button class="hist-clear" id="histClear" type="button">Clear</button>
+        <button id="histClose" type="button" aria-label="Close">×</button>
+      </div>
+    </div>
+    <div class="hist-list" id="histList"></div>
   </div>
 </div>
 

@@ -248,8 +248,11 @@ function poll(item) {
         if (job.state === 'done') {
           item.status = 'done';
           item.progress = 1;
+          item.size = job.size || item.total || null;
           item.saveUrl = job.downloadUrl || ('/download/' + item.jobId);
           update(item.key);
+          try { histAdd(item); } catch {}
+          if (!$('histSheet').hidden) renderHistory();
           return resolve();
         }
         if (job.state === 'error') {
@@ -322,6 +325,102 @@ document.addEventListener('click', (e) => {
   }
 });
 
+// ---------------------------------------------------------------- history (on this device)
+const HIST_KEY = 'sld.history.v1';
+const HIST_MAX = 80;
+const FILE_TTL_MS = 45 * 60 * 1000;   // the server keeps a finished file this long
+
+function histLoad() {
+  try {
+    const raw = localStorage.getItem(HIST_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list : [];
+  } catch { return []; }
+}
+function histWrite(list) {
+  try { localStorage.setItem(HIST_KEY, JSON.stringify(list.slice(0, HIST_MAX))); } catch {}
+}
+function histAdd(item) {
+  const list = histLoad().filter((h) => h.url !== item.url || h.filename !== fileName(item));
+  list.unshift({
+    at: Date.now(),
+    url: item.url,
+    platform: item.platform,
+    title: (item.media && item.media.title) || '',
+    filename: fileName(item),
+    mode: item.mode,
+    height: item.height || 0,
+    size: item.total || null,
+    saveUrl: item.saveUrl || null,
+  });
+  histWrite(list);
+}
+function ago(ts) {
+  const d = Date.now() - ts;
+  const m = Math.floor(d / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return m + 'm ago';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + 'h ago';
+  const days = Math.floor(h / 24);
+  if (days === 1) return 'yesterday';
+  if (days < 7) return days + 'd ago';
+  const dt = new Date(ts);
+  return dt.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+function renderHistory() {
+  const list = histLoad();
+  const box = $('histList');
+  if (!box) return;
+  if (!list.length) {
+    box.innerHTML = '<p class="hempty">Nothing downloaded yet. Everything you download shows up here, on this device.</p>';
+    return;
+  }
+  box.innerHTML = list.map((h, i) => {
+    const fresh = h.saveUrl && (Date.now() - h.at) < FILE_TTL_MS;
+    const meta = [NAMES[h.platform] || h.platform, h.mode === 'audio' ? 'MP3' : (h.height ? h.height + 'p' : 'Best'), h.size ? fmtBytes(h.size) : '', ago(h.at)]
+      .filter(Boolean).join(' · ');
+    return `<div class="hrow">
+      <span class="hdot">${LOGOS[h.platform] || ''}</span>
+      <div class="hbody">
+        <div class="hname">${esc(h.filename)}</div>
+        <div class="hmeta"><span>${esc(meta)}</span>${fresh ? '' : '<span class="exp">· file expired</span>'}</div>
+      </div>
+      ${fresh ? `<button class="hact" data-hsave="${i}">Save</button>` : `<button class="hact again" data-hagain="${i}">Again</button>`}
+    </div>`;
+  }).join('');
+}
+
+function openHistory() {
+  renderHistory();
+  $('histSheet').hidden = false;
+}
+
+async function saveFromHistory(i) {
+  const h = histLoad()[i];
+  if (!h || !h.saveUrl) return;
+  const name = h.filename || 'slayer-download.mp4';
+  try {
+    toast('Preparing the file…', 20000);
+    const res = await fetch(h.saveUrl);
+    if (!res.ok) throw new Error('gone');
+    const blob = await res.blob();
+    const file = new File([blob], name, { type: blob.type || 'video/mp4' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      toast('Choose “Save Video” for Photos, or “Save to Files”.', 7000);
+      await navigator.share({ files: [file], title: name });
+      return;
+    }
+    throw new Error('no share');
+  } catch {
+    const a = document.createElement('a');
+    a.href = h.saveUrl; a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast('Saved to your Downloads. Open it, tap Share, then Save Video or Save to Files.', 8000);
+  }
+}
+
 // ---------------------------------------------------------------- save to Photos / Files
 function toast(msg, ms) {
   let el = document.getElementById('toast');
@@ -375,6 +474,22 @@ $('pasteBtn').addEventListener('click', async () => {
     if (text) { $('url').value = text.trim(); start(); }
   } catch { $('url').focus(); $('hint').textContent = 'Press Ctrl/⌘+V to paste.'; }
 });
+$('histBtn').addEventListener('click', openHistory);
+$('histClose').addEventListener('click', () => { $('histSheet').hidden = true; });
+$('histClear').addEventListener('click', () => { histWrite([]); renderHistory(); });
+document.addEventListener('click', (e) => {
+  const save = e.target.closest('[data-hsave]');
+  if (save) return saveFromHistory(Number(save.dataset.hsave));
+  const again = e.target.closest('[data-hagain]');
+  if (again) {
+    const h = histLoad()[Number(again.dataset.hagain)];
+    if (!h) return;
+    $('histSheet').hidden = true;
+    $('url').value = h.url;
+    start();
+  }
+});
+
 $('statusBtn').addEventListener('click', async () => {
   await health();
   const off = ((state.health && state.health.platforms) || []).filter((p) => p.ok === false).map((p) => NAMES[p.id] || p.id);
