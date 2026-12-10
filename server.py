@@ -15,6 +15,7 @@ import threading
 import time
 import socket
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -176,10 +177,12 @@ def resolve(url, platform_id):
         if client:
             cmd += ["--extractor-args", "youtube:player_client=" + client]
         cmd += cookie_args(platform_id) + [url]
-        code, out, err = run(cmd, timeout=90)
+        # Short per-attempt budget: a hanging client must not eat the whole
+        # request, or the next client in the chain never gets a turn.
+        code, out, err = run(cmd, timeout=22)
         if code != 0:
             last = classify(err or out)
-            if last["code"] in ("ip_block", "auth") and client != clients[-1]:
+            if last["code"] in ("ip_block", "auth", "network") and client != clients[-1]:
                 continue
             if last["code"] != "gone":
                 mark(platform_id, False, last["code"])
@@ -263,7 +266,7 @@ def _download(job):
     out = os.path.join(d, "media.%(ext)s")
     cmd = [YTDLP, "--no-playlist", "--no-warnings", "--newline", "--no-part",
            "--socket-timeout", "20", "--retries", "3",
-           "-f", selector(job["mode"], job["height"]), "-o", out,
+           "-f", job_selector(job), "-o", out,
            "--progress-template",
            "download:SLDPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s "
            "%(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s"]
@@ -331,6 +334,10 @@ def _download(job):
     if code != 0:
         job["state"] = "error"
         job["error"] = classify("\n".join(errbuf))
+        if job["error"].get("code") not in ("gone",):
+            mark(job["platform"], False, job["error"].get("code") or "download_failed")
+        if job["error"].get("code") == "unknown" and errbuf:
+            job["error"]["detail"] = " ".join(errbuf[-3:])[:220]
         shutil.rmtree(d, ignore_errors=True)
         return
 
@@ -381,6 +388,37 @@ def build_id():
     except Exception:
         pass
     return str(newest or 1)
+
+
+def net_info():
+    """What the outside world sees for this program's egress."""
+    out = {}
+    for name, host in (("v4", "https://api.ipify.org"), ("v6", "https://api64.ipify.org")):
+        try:
+            with urllib.request.urlopen(host, timeout=8) as r:
+                out[name] = r.read().decode().strip()
+        except Exception as e:
+            out[name] = "error: " + str(e)[:60]
+    try:
+        with urllib.request.urlopen("https://ifconfig.co/json", timeout=8) as r:
+            j = json.loads(r.read().decode())
+            out["country"] = j.get("country_iso")
+            out["asn"] = j.get("asn_org")
+    except Exception:
+        pass
+    return out
+
+
+PROBE_CLIENTS = ["", "tv_embedded", "tv_simply", "web_safari", "web_embedded", "mweb", "android_vr", "ios", "android", "web_music"]
+
+
+def job_selector(job):
+    """Format string for a job. The android_vr client only exposes combined
+    streams, so ask for one file there instead of video+audio."""
+    if job["platform"] == "youtube" and YT_CLIENT.get("value") == "android_vr":
+        h = job["height"] or 0
+        return "b[height<=%d]/b" % h if h else "b"
+    return selector(job["mode"], job["height"])
 
 
 def job_view(job):
@@ -514,6 +552,32 @@ class Handler(BaseHTTPRequestHandler):
                                                    "ok": PLATFORM_STATUS.get(p["id"], {}).get("ok", True),
                                                    "code": PLATFORM_STATUS.get(p["id"], {}).get("code")}
                                                   for p in PLATFORMS]})
+        if path == "/api/net":
+            return self._json(200, net_info())
+        if path.startswith("/api/probe"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            client = (q.get("client") or [""])[0]
+            url = (q.get("url") or [""])[0]
+            if client not in PROBE_CLIENTS:
+                return self._json(400, {"ok": False, "message": "client not allowed", "allowed": PROBE_CLIENTS})
+            if not re.match(r"^https://(www\.)?(youtube\.com|youtu\.be|tiktok\.com)/", url):
+                return self._json(400, {"ok": False, "message": "url not allowed"})
+            cmd = [YTDLP, "--no-playlist", "--no-warnings", "--socket-timeout", "20", "-J"]
+            if client:
+                cmd += ["--extractor-args", "youtube:player_client=" + client]
+            cmd.append(url)
+            t0 = time.time()
+            code, out, err = run(cmd, timeout=75)
+            res = {"ok": code == 0, "code": code, "client": client, "secs": round(time.time() - t0, 1),
+                   "err": (err or "")[-500:]}
+            if code == 0:
+                try:
+                    info = json.loads(out)
+                    res["title"] = info.get("title")
+                    res["heights"] = sorted({f.get("height") for f in (info.get("formats") or []) if f.get("height")}, reverse=True)[:8]
+                except Exception:
+                    pass
+            return self._json(200, res)
         if path == "/api/platforms":
             return self._json(200, {"platforms": [{"id": p["id"], "name": p["name"]} for p in PLATFORMS]})
         if path.startswith("/api/job/"):

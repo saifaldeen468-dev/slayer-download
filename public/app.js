@@ -119,7 +119,7 @@ function rowHtml(item) {
   const tick = item.status === 'done' ? '<span class="tick">✓</span>' : '';
   const pct = Math.round((item.progress || 0) * 100);
   let right = '';
-  if (item.status === 'done') right = `<a class="act save" href="${esc(item.saveUrl)}" download aria-label="Save file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v10M8 10.5 12 15l4-4.5"/><path d="M5 19h14"/></svg></a>`;
+  if (item.status === 'done') right = `<button class="act save pill" data-save="${item.key}" aria-label="Save to Photos or Files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v10M8 10.5 12 15l4-4.5"/><path d="M5 19h14"/></svg><span>Save</span></button>`;
   else if (item.status === 'running' || item.status === 'queued') right = `<button class="act" data-stop="${item.key}" aria-label="Stop"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="6" width="3.4" height="12" rx="1.4"/><rect x="13.6" y="6" width="3.4" height="12" rx="1.4"/></svg></button>`;
   else if (item.status === 'error' || item.status === 'stopped') right = `<button class="act" data-remove="${item.key}" aria-label="Remove">×</button>`;
 
@@ -139,7 +139,7 @@ function rowHtml(item) {
   return `<div class="row" data-key="${item.key}">
     <div class="thumb">${thumb}${dur}${tick}</div>
     <div class="body">
-      <div class="name">${esc(name)}${qbtn}</div>
+      <div class="name"><span class="fname">${esc(name)}</span>${qbtn}</div>
       <div class="pbar"><i style="width:${item.status === 'done' ? 100 : pct}%"></i></div>
       <div class="meta"><span>${metaL}</span><span>${metaR}</span></div>
     </div>
@@ -285,11 +285,12 @@ function paintSheetQualities(item) {
 function closeSheet() { $('sheet').hidden = true; state.sheet = null; }
 
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-q],[data-stop],[data-remove],[data-mode],[data-h],#sheetClose,#sheet');
+  const t = e.target.closest('[data-q],[data-stop],[data-remove],[data-mode],[data-h],[data-save],#sheetClose,#sheet');
   if (!t) return;
   if (t.id === 'sheetClose' || t.id === 'sheet') return closeSheet();
   const key = state.sheet;
   const item = state.items.find((i) => i.key === key);
+  if (t.dataset.save) return saveItem(t.dataset.save);
   if (t.dataset.q) return openSheet(t.dataset.q);
   if (t.dataset.stop) {
     const it = state.items.find((i) => i.key === t.dataset.stop);
@@ -320,6 +321,49 @@ document.addEventListener('click', (e) => {
     }
   }
 });
+
+// ---------------------------------------------------------------- save to Photos / Files
+function toast(msg, ms) {
+  let el = document.getElementById('toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toast';
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.classList.add('on');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('on'), ms || 5200);
+}
+
+async function saveItem(key) {
+  const item = state.items.find((i) => i.key === key);
+  if (!item || !item.saveUrl) return;
+  const name = fileName(item);
+  const type = item.mode === 'audio' ? 'audio/mpeg' : 'video/mp4';
+  try {
+    toast('Preparing the file…', 20000);
+    const res = await fetch(item.saveUrl);
+    if (!res.ok) throw new Error('fetch failed');
+    const blob = await res.blob();
+    const file = new File([blob], name, { type: blob.type || type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      toast('Choose “Save Video” for Photos, or “Save to Files”.', 7000);
+      await navigator.share({ files: [file], title: name });
+      return;
+    }
+    throw new Error('share not available');
+  } catch (e) {
+    // No share sheet (or it failed): fall back to a normal download link.
+    const a = document.createElement('a');
+    a.href = item.saveUrl;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast('Saved to your Downloads. In Safari open it, tap Share, then Save Video or Save to Files.', 8000);
+  }
+}
 
 // ---------------------------------------------------------------- wiring
 $('goBtn').addEventListener('click', start);
