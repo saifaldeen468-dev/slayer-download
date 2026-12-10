@@ -1,6 +1,6 @@
 {
-  "name": "Slayer download",
-  "short_name": "SLD",
+  "name": "Slayer Downloader",
+  "short_name": "Slayer Downloader",
   "description": "Download video or audio from YouTube, TikTok, Instagram, Facebook and Pinterest.",
   "lang": "en",
   "dir": "ltr",
