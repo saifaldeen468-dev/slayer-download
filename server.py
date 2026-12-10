@@ -370,6 +370,19 @@ def safe_name(title, filename):
     return base + "." + ext
 
 
+def build_id():
+    """Fingerprint of the shipped front-end files; changes on every deploy."""
+    newest = 0
+    try:
+        for name in ("index.html", "styles.css", "app.js", "mark.png", "slayer-mark.png"):
+            fp = os.path.join(PUB, name)
+            if os.path.isfile(fp):
+                newest = max(newest, int(os.path.getmtime(fp)))
+    except Exception:
+        pass
+    return str(newest or 1)
+
+
 def job_view(job):
     return {"id": job["id"], "state": job["state"], "progress": job["progress"],
             "speed": job["speed"], "eta": job["eta"], "total": job["total"],
@@ -463,6 +476,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
+        if getattr(self, "head_only", False):
+            return
         self.wfile.write(body)
 
     def _body(self):
@@ -479,6 +494,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "content-type")
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def do_HEAD(self):
+        self.head_only = True
+        try:
+            self.do_GET()
+        finally:
+            self.head_only = False
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
@@ -540,11 +562,20 @@ class Handler(BaseHTTPRequestHandler):
         with open(full, "rb") as f:
             data = f.read()
         ext = os.path.splitext(full)[1]
+        if ext == ".html":
+            # Version the shell so a browser can never pair new HTML with an
+            # old stylesheet or script: the ?v= changes whenever files change.
+            data = data.replace(b"{{BUILD}}", build_id().encode())
         self.send_response(200)
         self.send_header("Content-Type", TYPES.get(ext, "application/octet-stream"))
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store" if ext == ".html" else "public, max-age=300")
+        if ext == ".html":
+            self.send_header("Cache-Control", "no-cache, must-revalidate")
+        else:
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         self.end_headers()
+        if getattr(self, "head_only", False):
+            return
         self.wfile.write(data)
 
     def _serve_file(self, jid):
