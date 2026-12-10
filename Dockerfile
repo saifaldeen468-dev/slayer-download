@@ -19,4 +19,4 @@ RUN mkdir -p /data/cookies
 VOLUME ["/data"]
 EXPOSE 8080
 ENTRYPOINT ["/usr/bin/tini","--"]
-CMD ["node","server.mjs"]
+CMD ["/app/start.sh"]
