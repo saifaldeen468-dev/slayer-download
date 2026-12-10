@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""Slayer download (SLD) - HTTP API + UI, stdlib only.
+
+One process, no framework: this runs on free tiers with 256 MB of RAM, so every
+megabyte of runtime counts. yt-dlp does the extraction in a subprocess.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+PUB = os.path.join(BASE, "public")
+PORT = int(os.environ.get("PORT", "8080"))
+HOST = os.environ.get("HOST", "0.0.0.0")
+STATE_DIR = os.environ.get("SLD_STATE_DIR", "/data")
+COOKIE_DIR = os.environ.get("SLD_COOKIE_DIR", os.path.join(STATE_DIR, "cookies"))
+YTDLP = os.environ.get("SLD_YTDLP", "yt-dlp")
+FFMPEG = os.environ.get("SLD_FFMPEG", "ffmpeg")
+
+PLATFORMS = [
+    {"id": "youtube", "name": "YouTube", "hosts": ["youtube.com", "youtu.be", "m.youtube.com", "music.youtube.com"]},
+    {"id": "tiktok", "name": "TikTok", "hosts": ["tiktok.com", "vm.tiktok.com", "vt.tiktok.com"]},
+    {"id": "instagram", "name": "Instagram", "hosts": ["instagram.com", "instagr.am"]},
+    {"id": "pinterest", "name": "Pinterest", "hosts": ["pinterest.com", "pin.it", "pinterest.co.uk", "pinterest.de"]},
+]
+TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
+         ".png": "image/png", ".ico": "image/x-icon"}
+
+
+def detect(url):
+    try:
+        host = urllib.parse.urlparse(url.strip()).hostname or ""
+    except Exception:
+        return None
+    host = host.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    for p in PLATFORMS:
+        for h in p["hosts"]:
+            if host == h or host.endswith("." + h):
+                return p
+    return None
+
+
+def cookie_args(platform):
+    f = os.path.join(COOKIE_DIR, platform + ".txt")
+    return ["--cookies", f] if os.path.exists(f) else []
+
+
+def classify(text):
+    t = (text or "").lower()
+    rules = [
+        (r"confirm you.?re not a bot|sign in to confirm", "ip_block",
+         "المنصة رافضة السيرفر (تحقق بشري). الحل: كوكيز أو بروكسي."),
+        (r"private video|video unavailable|not available|has been removed|does not exist|"
+         r"no video formats found|unable to find|404|410", "gone", "المحتوى غير متاح أو محذوف."),
+        (r"login required|log in|rate.?limit|429|too many requests|blocked", "auth",
+         "المنصة طلبت تسجيل دخول أو حدّدت عدد الطلبات."),
+        (r"unsupported url|no suitable extractor", "unsupported", "الرابط غير مدعوم."),
+        (r"timed out|timeout|temporary failure|connection reset|getaddrinfo|name or service",
+         "network", "مشكلة شبكة مؤقتة. جرّب تاني."),
+    ]
+    for pat, code, msg in rules:
+        if re.search(pat, t):
+            return {"code": code, "message": msg}
+    return {"code": "unknown", "message": "حصل خطأ غير متوقع."}
+
+
+def run(cmd, timeout=None):
+    try:
+        p = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        return -1, "", "timed out"
+    except FileNotFoundError as e:
+        return -1, "", str(e)
+
+
+# ---------------------------------------------------------------- extraction
+def pick_size(f):
+    return f.get("filesize") or f.get("filesize_approx")
+
+
+def shape(info, platform_id):
+    formats = info.get("formats") or []
+    video = [f for f in formats if f.get("vcodec") not in (None, "none")]
+    audio = [f for f in formats if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")]
+
+    by_height = {}
+    for f in video:
+        h = f.get("height") or 0
+        if not h:
+            continue
+        prev = by_height.get(h)
+        better = (prev is None or (f.get("ext") == "mp4" and prev.get("ext") != "mp4")
+                  or (f.get("ext") == prev.get("ext") and (f.get("tbr") or 0) > (prev.get("tbr") or 0)))
+        if better:
+            by_height[h] = f
+
+    qualities = []
+    for h in sorted(by_height, reverse=True):
+        f = by_height[h]
+        qualities.append({"height": h, "label": "%dp" % h, "fps": f.get("fps"),
+                          "ext": f.get("ext") or "mp4", "size": pick_size(f),
+                          "hasAudio": f.get("acodec") not in (None, "none")})
+    if not qualities:
+        cand = sorted([f for f in formats if f.get("url")], key=lambda f: pick_size(f) or 0, reverse=True)
+        if cand:
+            f = cand[0]
+            h = f.get("height") or 0
+            qualities.append({"height": h, "label": ("%dp" % h) if h else (f.get("format_note") or "أفضل جودة متاحة"),
+                              "fps": f.get("fps"), "ext": f.get("ext") or "mp4", "size": pick_size(f),
+                              "hasAudio": f.get("acodec") != "none"})
+
+    audio_size = max([pick_size(f) or 0 for f in audio], default=0) or None
+    return {"platform": platform_id, "id": info.get("id"),
+            "title": (info.get("title") or info.get("description") or "بدون عنوان")[:300],
+            "uploader": info.get("uploader") or info.get("channel") or info.get("uploader_id"),
+            "thumbnail": info.get("thumbnail"), "duration": info.get("duration"),
+            "isLive": bool(info.get("is_live")), "audioSize": audio_size,
+            "hasAudioOnly": bool(audio) or bool(qualities), "qualities": qualities}
+
+
+def resolve(url, platform_id):
+    cmd = [YTDLP, "--no-playlist", "--no-warnings", "--no-call-home", "--socket-timeout", "20", "-J"]
+    cmd += cookie_args(platform_id) + [url]
+    code, out, err = run(cmd, timeout=90)
+    if code != 0:
+        e = classify(err or out)
+        e["ok"] = False
+        return e
+    try:
+        media = shape(json.loads(out), platform_id)
+    except Exception:
+        return {"ok": False, "code": "unknown", "message": "مقدرتش أقرا بيانات الرابط."}
+    if not media["qualities"]:
+        return {"ok": False, "code": "gone", "message": "مفيش ملف قابل للتنزيل في الرابط ده."}
+    return {"ok": True, "media": media}
+
+
+def selector(mode, height):
+    if mode == "audio":
+        return "ba/b"
+    if mode == "muted":
+        return "bv*[height<=%d]/b[height<=%d]" % (height, height) if height else "bv*/b"
+    if height:
+        return ("bv*[height<=%d][ext=mp4]+ba[ext=m4a]/bv*[height<=%d]+ba/b[height<=%d]/b[height<=%d]"
+                % (height, height, height, height))
+    return "bv*+ba/b"
+
+
+# --------------------------------------------------------------------- jobs
+JOBS = {}
+QUEUE = []
+LOCK = threading.Lock()
+ACTIVE = [0]
+MAX_ACTIVE = int(os.environ.get("SLD_MAX_ACTIVE", "1"))
+FILE_TTL = 45 * 60
+PROG = re.compile(r"SLDPROG (\d+) (\d+|NA) (\d+|NA) ([\d.]+|NA) (\d+|NA)")
+
+
+def new_job(url, platform, mode, height, title):
+    jid = "%08x%04x" % (int(time.time() * 1000) & 0xFFFFFFFF, hash(url) & 0xFFFF)
+    job = {"id": jid, "url": url, "platform": platform, "mode": mode, "height": height,
+           "title": title, "state": "queued", "progress": 0.0, "speed": None, "eta": None,
+           "total": None, "size": None, "error": None, "file": None, "filename": None,
+           "mime": None, "created": time.time()}
+    with LOCK:
+        JOBS[jid] = job
+        QUEUE.append(job)
+    pump()
+    return job
+
+
+def pump():
+    with LOCK:
+        while ACTIVE[0] < MAX_ACTIVE and QUEUE:
+            job = QUEUE.pop(0)
+            ACTIVE[0] += 1
+            threading.Thread(target=_worker, args=(job,), daemon=True).start()
+
+
+def _worker(job):
+    try:
+        _download(job)
+    except Exception as e:  # never leave a job hanging
+        job["state"] = "error"
+        job["error"] = {"code": "unknown", "message": str(e)[:200]}
+    finally:
+        with LOCK:
+            ACTIVE[0] -= 1
+        pump()
+
+
+def _download(job):
+    d = tempfile.mkdtemp(prefix="sld-")
+    job["dir"] = d
+    job["state"] = "running"
+    out = os.path.join(d, "media.%(ext)s")
+    cmd = [YTDLP, "--no-playlist", "--no-warnings", "--newline", "--no-part",
+           "--socket-timeout", "20", "--retries", "3",
+           "-f", selector(job["mode"], job["height"]), "-o", out,
+           "--progress-template",
+           "download:SLDPROG %(progress.downloaded_bytes)s %(progress.total_bytes)s "
+           "%(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s"]
+    cmd += cookie_args(job["platform"])
+    ff = ["--ffmpeg-location", FFMPEG] if "/" in FFMPEG else []
+    if job["mode"] == "audio":
+        cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"] + ff
+    else:
+        cmd += ["--merge-output-format", "mp4"] + ff
+    cmd += ["--concurrent-fragments", "1"]
+    cmd.append(job["url"])
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    errbuf = []
+    for raw in proc.stdout:
+        line = raw.decode("utf-8", "replace").strip()
+        m = PROG.search(line)
+        if m:
+            dl, total, est, speed, eta = m.groups()
+            t = int(total) if total != "NA" else (int(est) if est != "NA" else 0)
+            d2 = int(dl)
+            if t > 0:
+                job["progress"] = min(0.99, d2 / float(t))
+                job["total"] = t
+            job["speed"] = float(speed) if speed != "NA" else None
+            job["eta"] = int(float(eta)) if eta != "NA" else None
+        elif line:
+            errbuf.append(line)
+            if len(errbuf) > 60:
+                errbuf.pop(0)
+    code = proc.wait()
+
+    if code != 0:
+        job["state"] = "error"
+        job["error"] = classify("\n".join(errbuf))
+        shutil.rmtree(d, ignore_errors=True)
+        return
+
+    files = [f for f in os.listdir(d) if not f.endswith(".part")]
+    main = next((f for f in files if re.search(r"\.(mp4|mp3|m4a|webm|mov|mkv|jpg|png)$", f, re.I)), None) or (files[0] if files else None)
+    if not main:
+        job["state"] = "error"
+        job["error"] = {"code": "unknown", "message": "التنزيل خلص لكن الملف مش موجود."}
+        return
+    full = os.path.join(d, main)
+    job["file"] = full
+    job["size"] = os.path.getsize(full)
+    job["filename"] = safe_name(job["title"] or "sld", main)
+    job["mime"] = mime_for(main)
+    job["progress"] = 1.0
+    job["state"] = "done"
+    threading.Timer(FILE_TTL, lambda: cleanup(job["id"])).start()
+
+
+def cleanup(jid):
+    job = JOBS.pop(jid, None)
+    if job and job.get("dir"):
+        shutil.rmtree(job["dir"], ignore_errors=True)
+
+
+def mime_for(name):
+    ext = name.rsplit(".", 1)[-1].lower()
+    return {"mp4": "video/mp4", "mp3": "audio/mpeg", "m4a": "audio/mp4", "webm": "video/webm",
+            "mov": "video/quicktime", "mkv": "video/x-matroska", "jpg": "image/jpeg",
+            "png": "image/png"}.get(ext, "application/octet-stream")
+
+
+def safe_name(title, filename):
+    ext = filename.rsplit(".", 1)[-1]
+    base = re.sub(r"[\\/:*?\"<>|\n\r\t]+", " ", str(title))
+    base = re.sub(r"\s+", " ", base).strip()[:70] or "sld"
+    return base + "." + ext
+
+
+def job_view(job):
+    return {"id": job["id"], "state": job["state"], "progress": job["progress"],
+            "speed": job["speed"], "eta": job["eta"], "total": job["total"],
+            "error": job["error"], "filename": job["filename"], "size": job["size"],
+            "downloadUrl": ("/download/" + job["id"]) if job["state"] == "done" else None}
+
+
+# ------------------------------------------------------------------ health
+class Health:
+    def __init__(self):
+        self.state = {"ytdlp": None, "lastUpdate": None, "lastCheck": None,
+                      "lastRollback": None, "canary": {}, "history": []}
+
+    def log(self, event, detail=""):
+        self.state["history"].insert(0, {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                         "event": event, "detail": str(detail)[:200]})
+        del self.state["history"][20:]
+
+    def version(self):
+        code, out, _ = run([YTDLP, "--version"], timeout=25)
+        return out.strip().splitlines()[-1] if code == 0 and out.strip() else None
+
+    def canary(self):
+        out = {}
+        for p in PLATFORMS:
+            url = os.environ.get("SLD_CANARY_" + p["id"].upper())
+            if not url:
+                continue
+            code, _, err = run([YTDLP, "--no-playlist", "--no-warnings", "--socket-timeout", "20",
+                                "-J", url], timeout=75)
+            if code == 0:
+                out[p["id"]] = {"ok": True, "code": "ok", "checkedAt": int(time.time() * 1000)}
+            else:
+                c = classify(err)
+                out[p["id"]] = {"ok": False, "code": c["code"], "message": c["message"],
+                                "checkedAt": int(time.time() * 1000)}
+        self.state["canary"] = out
+        return out
+
+    def update(self, reason="timer"):
+        before = self.state["ytdlp"]
+        self.log("update-start", reason)
+        code, out, err = run([os.environ.get("SLD_PIP", "pip3"), "install", "--no-cache-dir",
+                              "-U", "yt-dlp[default]"], timeout=420)
+        self.state["lastCheck"] = int(time.time() * 1000)
+        if code != 0:
+            self.log("update-failed", err[-200:])
+            return False
+        self.state["ytdlp"] = self.version()
+        self.state["lastUpdate"] = int(time.time() * 1000)
+        self.log("updated", "%s -> %s" % (before, self.state["ytdlp"]))
+        after = self.canary()
+        broken = [k for k, v in after.items() if not v["ok"] and v["code"] != "gone"]
+        if broken and before:
+            self.log("rollback-start", ",".join(broken))
+            run([os.environ.get("SLD_PIP", "pip3"), "install", "--no-cache-dir",
+                 "yt-dlp==" + before], timeout=420)
+            self.state["ytdlp"] = self.version()
+            self.state["lastRollback"] = {"at": int(time.time() * 1000), "to": before, "because": broken}
+            self.log("rolled-back", before)
+            self.canary()
+        return True
+
+    def loop(self):
+        self.state["ytdlp"] = self.version()
+        every = int(os.environ.get("SLD_CHECK_MINUTES", "360")) * 60
+        while True:
+            time.sleep(every)
+            try:
+                self.state["canary"] = self.canary()
+            except Exception as e:
+                self.log("canary-error", e)
+
+
+HEALTH = Health()
+
+
+# ------------------------------------------------------------------ handler
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "SLD"
+
+    def log_message(self, *a):
+        pass
+
+    def _json(self, code, obj):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _body(self):
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            return json.loads(self.rfile.read(min(n, 32000)) or b"{}")
+        except Exception:
+            return {}
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "content-type")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/health":
+            st = HEALTH.state
+            broken = [k for k, v in (st["canary"] or {}).items() if not v["ok"] and v["code"] != "gone"]
+            return self._json(200, {"ok": not broken, "ytdlp": st["ytdlp"], "lastUpdate": st["lastUpdate"],
+                                    "lastUpdateCheck": st["lastCheck"], "lastRollback": st["lastRollback"],
+                                    "canary": st["canary"], "broken": broken,
+                                    "platforms": [{"id": p["id"], "name": p["name"]} for p in PLATFORMS]})
+        if path == "/api/platforms":
+            return self._json(200, {"platforms": [{"id": p["id"], "name": p["name"]} for p in PLATFORMS]})
+        if path.startswith("/api/job/"):
+            job = JOBS.get(path.rsplit("/", 1)[-1])
+            if not job:
+                return self._json(404, {"ok": False, "message": "مفيش مهمة بالرقم ده."})
+            return self._json(200, {"ok": True, "job": job_view(job)})
+        if path.startswith("/download/"):
+            return self._serve_file(path.rsplit("/", 1)[-1])
+        return self._serve_static(path)
+
+    def do_POST(self):
+        path = urllib.parse.urlparse(self.path).path
+        if path == "/api/resolve":
+            data = self._body()
+            url = (data.get("url") or "").strip()
+            if not url:
+                return self._json(400, {"ok": False, "code": "bad", "message": "محتاج رابط."})
+            p = detect(url)
+            if not p:
+                return self._json(400, {"ok": False, "code": "unsupported",
+                                        "message": "الرابط ده مش من يوتيوب أو تيك توك أو إنستجرام أو بينترست."})
+            res = resolve(url, p["id"])
+            res["platform"] = p["id"]
+            res["platformName"] = p["name"]
+            return self._json(200 if res.get("ok") else 422, res)
+        if path == "/api/download":
+            data = self._body()
+            url = (data.get("url") or "").strip()
+            p = detect(url)
+            if not p:
+                return self._json(400, {"ok": False, "code": "unsupported", "message": "الرابط غير مدعوم."})
+            mode = data.get("mode") if data.get("mode") in ("video", "muted", "audio") else "video"
+            job = new_job(url, p["id"], mode, int(data.get("height") or 0) or None, data.get("title") or "")
+            return self._json(200, {"ok": True, "job": job_view(job)})
+        return self._json(404, {"ok": False, "message": "not found"})
+
+    def _serve_static(self, path):
+        rel = "/index.html" if path == "/" else path
+        full = os.path.normpath(os.path.join(PUB, rel.lstrip("/")))
+        if not full.startswith(PUB) or not os.path.isfile(full):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        with open(full, "rb") as f:
+            data = f.read()
+        ext = os.path.splitext(full)[1]
+        self.send_response(200)
+        self.send_header("Content-Type", TYPES.get(ext, "application/octet-stream"))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store" if ext == ".html" else "public, max-age=300")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_file(self, jid):
+        job = JOBS.get(jid)
+        if not job or job["state"] != "done" or not job.get("file") or not os.path.exists(job["file"]):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        size = os.path.getsize(job["file"])
+        name = urllib.parse.quote(job["filename"])
+        ext = job["file"].rsplit(".", 1)[-1]
+        start, end = 0, size - 1
+        rng = self.headers.get("Range")
+        partial = False
+        if rng and rng.startswith("bytes="):
+            try:
+                a, _, b = rng[6:].partition("-")
+                start = int(a) if a else 0
+                end = int(b) if b else size - 1
+                end = min(end, size - 1)
+                partial = True
+            except Exception:
+                start, end = 0, size - 1
+                partial = False
+        length = end - start + 1
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", job["mime"])
+        self.send_header("Content-Length", str(length))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Disposition",
+                         'attachment; filename="sld.%s"; filename*=UTF-8\'\'%s' % (ext, name))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        if partial:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        self.end_headers()
+        with open(job["file"], "rb") as f:
+            f.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = f.read(min(65536, remaining))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except Exception:
+                    return
+                remaining -= len(chunk)
+
+
+def materialize_cookies():
+    try:
+        os.makedirs(COOKIE_DIR, exist_ok=True)
+        for k, v in os.environ.items():
+            m = re.match(r"^SLD_COOKIES_([A-Z]+)$", k)
+            if m and v:
+                with open(os.path.join(COOKIE_DIR, m.group(1).lower() + ".txt"), "w") as f:
+                    f.write(v)
+    except Exception:
+        pass
+
+
+def main():
+    materialize_cookies()
+    os.makedirs(STATE_DIR, exist_ok=True)
+    threading.Thread(target=HEALTH.loop, daemon=True).start()
+    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    print("SLD listening on http://%s:%d" % (HOST, PORT), flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
