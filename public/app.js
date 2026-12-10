@@ -256,3 +256,37 @@ function poll() {
 
 health();
 setInterval(health, 60_000);
+
+// ---- add to home screen ----
+(() => {
+  const btn = $('installBtn'), tip = $('iosTip'), close = $('iosTipClose');
+  if (!btn) return;
+  const standalone = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const ua = navigator.userAgent || '';
+  const isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  let deferred = null;
+
+  const show = () => { if (!standalone()) btn.hidden = false; };
+  const hide = () => { btn.hidden = true; };
+
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferred = e; show(); });
+  window.addEventListener('appinstalled', () => { deferred = null; hide(); });
+  window.matchMedia('(display-mode: standalone)').addEventListener('change', (e) => { if (e.matches) hide(); });
+
+  if (isIOS && !standalone()) show();
+  setTimeout(show, 1200);   // Android Chrome fires the event late; anything else still gets the button
+
+  btn.addEventListener('click', async () => {
+    // Android / Chrome: use the real install prompt.
+    if (deferred) {
+      const d = deferred;
+      deferred = null;
+      try { d.prompt(); await d.userChoice; } catch {}
+      return;
+    }
+    // iPhone Safari and anything without a prompt: show the steps.
+    if (tip) tip.hidden = false;
+  });
+  if (close) close.addEventListener('click', () => { tip.hidden = true; });
+  if (tip) tip.addEventListener('click', (e) => { if (e.target === tip) tip.hidden = true; });
+})();

@@ -6,12 +6,14 @@ megabyte of runtime counts. yt-dlp does the extraction in a subprocess.
 """
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
 import time
+import socket
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -164,6 +166,8 @@ QUEUE = []
 LOCK = threading.Lock()
 ACTIVE = [0]
 MAX_ACTIVE = int(os.environ.get("SLD_MAX_ACTIVE", "1"))
+JOB_TIMEOUT = int(os.environ.get("SLD_JOB_TIMEOUT", "480"))
+STALL_TIMEOUT = int(os.environ.get("SLD_STALL_TIMEOUT", "150"))
 FILE_TTL = 45 * 60
 PROG = re.compile(r"SLDPROG (\d+) (\d+|NA) (\d+|NA) ([\d.]+|NA) (\d+|NA)")
 
@@ -223,7 +227,37 @@ def _download(job):
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     errbuf = []
-    for raw in proc.stdout:
+    lines = queue.Queue()
+
+    def _reader(p, q):
+        try:
+            for raw in p.stdout:
+                q.put(raw)
+        except Exception:
+            pass
+        q.put(None)
+
+    threading.Thread(target=_reader, args=(proc, lines), daemon=True).start()
+    deadline = time.time() + JOB_TIMEOUT
+    last = time.time()
+    while True:
+        try:
+            raw = lines.get(timeout=5)
+        except queue.Empty:
+            if time.time() > deadline or time.time() - last > STALL_TIMEOUT:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                job["state"] = "error"
+                job["error"] = {"code": "timeout",
+                                "message": "التنزيل خد وقت أطول من اللازم. جرّب جودة أقل أو رابط تاني."}
+                shutil.rmtree(d, ignore_errors=True)
+                return
+            continue
+        if raw is None:
+            break
+        last = time.time()
         line = raw.decode("utf-8", "replace").strip()
         m = PROG.search(line)
         if m:
@@ -522,7 +556,12 @@ def main():
     materialize_cookies()
     os.makedirs(STATE_DIR, exist_ok=True)
     threading.Thread(target=HEALTH.loop, daemon=True).start()
-    srv = ThreadingHTTPServer((HOST, PORT), Handler)
+    class Server(ThreadingHTTPServer):
+        address_family = socket.AF_INET6 if ":" in HOST else socket.AF_INET
+        daemon_threads = True
+        allow_reuse_address = True
+
+    srv = Server((HOST, PORT), Handler)
     print("SLD listening on http://%s:%d" % (HOST, PORT), flush=True)
     srv.serve_forever()
 

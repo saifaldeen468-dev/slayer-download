@@ -65,6 +65,12 @@
     <p class="hint" id="hint"></p>
   </section>
 
+
+  <button class="install" id="installBtn" type="button" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v10M8 9l4 4 4-4"/><path d="M5 15v3a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-3"/></svg>
+    <span>أضف للشاشة الرئيسية</span>
+  </button>
+
   <section class="card result" id="result" hidden>
     <div class="media">
       <div class="thumb" id="thumb"></div>
@@ -109,5 +115,18 @@
 </footer>
 
 <script src="/app.js"></script>
+
+<div class="ios-tip" id="iosTip" hidden>
+  <div class="ios-tip-card">
+    <b>خلّيها على شاشتك</b>
+    <ol>
+      <li>اضغط زر المشاركة <svg class="share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V3M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg> تحت في سفاري</li>
+      <li>اختار <b>«إضافة إلى الشاشة الرئيسية»</b></li>
+      <li>اضغط <b>«إضافة»</b></li>
+    </ol>
+    <button class="ios-tip-close" id="iosTipClose" type="button">تمام</button>
+    <span class="ios-tip-arrow" aria-hidden="true">&#8964;</span>
+  </div>
+</div>
 </body>
 </html>
