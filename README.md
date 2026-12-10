@@ -93,3 +93,7 @@ the platform broke. Those are separated on purpose so the alert stays honest.
 - Finished files live 45 minutes, then are deleted.
 - One link, one file: playlists and carousels are not expanded.
 - Private or age-gated content needs that platform's cookies.
+
+## Install as an app (PWA)
+
+The site ships a web manifest (`public/manifest.webmanifest`), 192/512 PNG icons, a maskable 512 icon, and a 180x180 `apple-touch-icon.png`, with `display: standalone` and theme colour `#08090C`. On Android/Chrome: menu -> "Add to Home screen". On iPhone/Safari: Share -> "Add to Home Screen". It then opens full screen, no browser bar, with the lime slash icon and the name **SLD**.
