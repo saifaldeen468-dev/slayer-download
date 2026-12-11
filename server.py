@@ -11,6 +11,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -109,6 +110,10 @@ def detect(url):
     host = host.lower()
     if host.startswith("www."):
         host = host[4:]
+    # Pinterest runs a separate domain per country (pinterest.ca, .co.uk, .fr ...)
+    # and every one of them serves the same pins.
+    if host.startswith("pinterest.") or host == "pin.it":
+        return next((p for p in PLATFORMS if p["id"] == "pinterest"), None)
     for p in PLATFORMS:
         for h in p["hosts"]:
             if host == h or host.endswith("." + h):
@@ -178,7 +183,7 @@ def shape(info, platform_id):
         f = by_height[h]
         qualities.append({"height": h, "label": "%dp" % h, "fps": f.get("fps"),
                           "ext": f.get("ext") or "mp4", "size": pick_size(f),
-                          "hasAudio": f.get("acodec") not in (None, "none")})
+                          "hasAudio": f.get("acodec") not in (None, "none") or bool(audio)})
     if not qualities:
         cand = sorted([f for f in formats if f.get("url")], key=lambda f: pick_size(f) or 0, reverse=True)
         if cand:
@@ -423,15 +428,21 @@ def selector(mode, height):
     if mode == "muted":
         return "bv*[height<=%d]/b[height<=%d]" % (height, height) if height else "bv*/b"
     if height:
+        # 1 h264 + aac, 2 any codec + aac (VP9/AV1 gets transcoded later),
+        # 3 progressive mp4 that already carries sound (Facebook sd/hd),
+        # 4 h264 + whatever audio, 5 any progressive, 6 video only.
         return ("bv*[height<=%d][vcodec^=avc1]+ba[ext=m4a]/"
+                "bv*[height<=%d]+ba[ext=m4a]/"
+                "b[ext=mp4][acodec!=none][vcodec!=none][height<=%d]/"
                 "bv*[height<=%d][vcodec^=avc1]+ba/"
                 "b[height<=%d][acodec!=none][vcodec!=none]/"
                 "bv*[height<=%d][vcodec^=avc1]/"
                 "bv*[vcodec^=avc1]/"
                 "bv*[height<=%d]"
-                % (height, height, height, height, height))
-    return ("bv*[vcodec^=avc1]+ba[ext=m4a]/bv*[vcodec^=avc1]+ba/"
-            "b[acodec!=none][vcodec!=none]/bv*[vcodec^=avc1]/bv*+ba[ext=m4a]/bv*")
+                % (height, height, height, height, height, height, height))
+    return ("bv*[vcodec^=avc1]+ba[ext=m4a]/bv*+ba[ext=m4a]/"
+            "b[ext=mp4][acodec!=none][vcodec!=none]/"
+            "b[acodec!=none][vcodec!=none]/bv*[vcodec^=avc1]/bv*+ba/bv*")
 
 
 # --------------------------------------------------------------------- jobs
@@ -508,6 +519,7 @@ def _download(job):
     cmd.append(job["url"])
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    job["proc"] = proc
     errbuf = []
     lines = queue.Queue()
 
@@ -546,6 +558,7 @@ def _download(job):
             dl, total, est, speed, eta = m.groups()
             t = int(total) if total != "NA" else (int(est) if est != "NA" else 0)
             d2 = int(dl)
+            job["done"] = d2
             if t > 0:
                 job["progress"] = min(0.99, d2 / float(t))
                 job["total"] = t
@@ -871,6 +884,7 @@ def job_view(job):
     return {"id": job["id"], "state": job["state"], "progress": job["progress"],
             "speed": job["speed"], "eta": job["eta"], "total": job["total"],
             "error": job["error"], "filename": job["filename"], "size": job["size"], "note": job.get("note"),
+            "done": job.get("done"), "paused": bool(job.get("paused")), "mode": job.get("mode"),
             "downloadUrl": ("/download/" + job["id"]) if job["state"] == "done" else None}
 
 
@@ -1037,6 +1051,36 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/push/test":
             n = push_send("Slayer Downloader", "Notifications are on. This is a test.", "/", "sld-test")
             return self._json(200, {"ok": n > 0, "sent": n})
+        if path.startswith("/api/job/") and path.rstrip("/").endswith(("/pause", "/resume", "/cancel")):
+            parts = path.strip("/").split("/")
+            jid, action = parts[2], parts[3]
+            job = JOBS.get(jid)
+            if not job:
+                return self._json(404, {"ok": False, "message": "No such job."})
+            proc = job.get("proc")
+            try:
+                if action == "pause" and proc and job["state"] == "running":
+                    os.kill(proc.pid, signal.SIGSTOP)
+                    job["paused"] = True
+                elif action == "resume" and proc and job["state"] == "running":
+                    os.kill(proc.pid, signal.SIGCONT)
+                    job["paused"] = False
+                elif action == "cancel":
+                    if proc:
+                        try:
+                            os.kill(proc.pid, signal.SIGCONT)
+                        except Exception:
+                            pass
+                        proc.kill()
+                    job["paused"] = False
+                    job["state"] = "canceled"
+                    job["error"] = {"code": "canceled", "message": "Canceled."}
+                    d = job.get("dir")
+                    if d:
+                        shutil.rmtree(d, ignore_errors=True)
+            except Exception as e:
+                return self._json(500, {"ok": False, "message": str(e)[:120]})
+            return self._json(200, {"ok": True, "job": job_view(job)})
         if path == "/api/download":
             data = self._body()
             url = (data.get("url") or "").strip()

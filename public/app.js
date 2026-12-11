@@ -102,9 +102,9 @@ async function health() {
   try {
     const h = await (await fetch('/api/health', { cache: 'no-store' })).json();
     state.health = h;
-    const ok = !(h.platforms || []).some((p) => p.state === 'down');
-    $('dot').classList.toggle('bad', !ok);
-    $('statusText').textContent = ok ? 'Ready' : 'Degraded';
+    const downs = (h.platforms || []).filter((p) => p.state === 'down').map((p) => NAMES[p.id] || p.id);
+    $('dot').classList.remove('bad');
+    $('statusText').textContent = downs.length ? ('Ready · ' + downs.join(', ') + ' down') : 'Ready';
     if ($('ver')) $('ver').textContent = h.ytdlp ? `yt-dlp ${h.ytdlp}` : '';
     renderPlatforms();
   } catch {
@@ -120,38 +120,58 @@ function rowHtml(item) {
     ? `<img src="${esc(m.thumbnail)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
     : `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#3C465A" stroke-width="1.6"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M10 9.5v5l4-2.5-4-2.5Z"/></svg>`;
   const dur = m && m.duration ? `<span class="dur">${fmtDur(m.duration)}</span>` : '';
-  const tick = item.status === 'done' ? '<span class="tick">✓</span>' : '';
-  const pct = Math.round((item.progress || 0) * 100);
-  let right = '';
-  if (item.status === 'done') right = `<div class="acts"><button class="act save pill" data-save="${item.key}" aria-label="Save to Photos or Files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v10M8 10.5 12 15l4-4.5"/><path d="M5 19h14"/></svg><span>Save</span></button><a class="act open pill" href="${item.saveUrl}?inline=1" target="_blank" rel="noopener" aria-label="Open the file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></svg><span>Open</span></a></div>`;
-  else if (item.status === 'running' || item.status === 'queued') right = `<button class="act" data-stop="${item.key}" aria-label="Stop"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="6" width="3.4" height="12" rx="1.4"/><rect x="13.6" y="6" width="3.4" height="12" rx="1.4"/></svg></button>`;
-  else if (item.status === 'error' || item.status === 'stopped') right = `<button class="act" data-remove="${item.key}" aria-label="Remove">×</button>`;
-
-  let metaL = '', metaR = '';
-  if (item.status === 'resolving') { metaL = 'Reading link…'; }
-  else if (item.status === 'error') { metaL = `<span class="err">${esc(item.error || 'Failed')}</span>`; }
-  else if (item.status === 'stopped') { metaL = 'Stopped'; }
-  else if (item.status === 'done') { metaL = '100%'; metaR = item.note ? `<span class="warn">${esc(item.note)}</span>` : `<span class="ok">Completed</span>`; }
-  else if (item.status === 'running') {
-    metaL = pct > 0 ? pct + '%' : 'Preparing…';
-    metaR = pct > 0 ? (fmtSpeed(item.speed) || fmtBytes(item.total)) : '';
-  }
-  else if (item.status === 'queued') { metaL = 'Waiting…'; }
-  else if (item.status === 'ready') { metaL = item.height ? item.height + 'p' : 'Best'; }
-  if (item.trim && item.status !== 'done') metaR = `<span class="ok">Trim ${fmtClock(item.trim.start)}–${fmtClock(item.trim.end)}</span>`;
+  const pct = item.status === 'done' ? 100 : Math.round((item.progress || 0) * 100);
 
   const qlabel = item.mode === 'audio' ? 'MP3' : (item.height ? item.height + 'p' : 'Best');
-  const qbtn = item.media ? `<button class="qbtn" data-q="${item.key}">${qlabel}</button>` : '';
+  const ext = (item.mode === 'audio' ? 'MP3' : ((m && m.qualities && m.qualities[0] && m.qualities[0].ext) || 'MP4')).toUpperCase();
+  const badge = item.status === 'resolving' ? '<span class="badge">Reading link…</span>'
+    : `<span class="badge">${qlabel} · ${ext}</span>`;
+
+  let line = '';
+  if (item.status === 'error') line = `<span class="err">${esc(item.error || 'Failed')}</span>`;
+  else if (item.status === 'canceled' || item.status === 'stopped') line = 'Canceled';
+  else if (item.status === 'done') line = item.note ? `<span class="warn">${esc(item.note)}</span>` : `<span class="ok">Completed</span>`;
+  else if (item.status === 'queued') line = 'Waiting in queue… · 0%';
+  else if (item.status === 'running') {
+    if (item.paused) line = 'Paused';
+    else {
+      const parts = [];
+      if (item.speed) parts.push(fmtSpeed(item.speed));
+      if (item.done || item.total) parts.push(`${fmtBytes(item.done)} / ${fmtBytes(item.total)}`);
+      line = parts.join(' · ') || 'Starting…';
+    }
+  }
+  else if (item.status === 'ready') line = 'Ready';
+
+  const controls = [];
+  if (item.status === 'done') {
+    controls.push(`<button class="ico save" data-save="${item.key}" aria-label="Save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v10M8 10.5 12 15l4-4.5"/><path d="M5 19h14"/></svg></button>`);
+    controls.push(`<a class="ico open" href="${item.saveUrl}?inline=1" target="_blank" rel="noopener" aria-label="Open"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></svg></a>`);
+  } else if (item.status === 'running') {
+    controls.push(item.paused
+      ? `<button class="ico" data-resume="${item.key}" aria-label="Resume"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5-11-6.5Z"/></svg></button>`
+      : `<button class="ico" data-pause="${item.key}" aria-label="Pause"><svg viewBox="0 0 24 24" fill="currentColor"><rect x="7" y="5.5" width="3.6" height="13" rx="1.4"/><rect x="13.4" y="5.5" width="3.6" height="13" rx="1.4"/></svg></button>`);
+    controls.push(`<button class="ico" data-cancel="${item.key}" aria-label="Cancel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`);
+  } else if (item.status === 'queued') {
+    controls.push(`<button class="ico" data-cancel="${item.key}" aria-label="Cancel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`);
+  } else if (item.status === 'error' || item.status === 'canceled' || item.status === 'stopped') {
+    controls.push(`<button class="ico" data-remove="${item.key}" aria-label="Remove"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`);
+  }
+
   const name = item.status === 'resolving' ? (item.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 38) + '…') : fileName(item);
 
   return `<div class="row" data-key="${item.key}">
-    <div class="thumb">${thumb}${dur}${tick}</div>
+    <div class="thumb">${thumb}${dur}</div>
     <div class="body">
-      <div class="name"><span class="fname">${esc(name)}</span>${qbtn}</div>
-      <div class="pbar"><i style="width:${item.status === 'done' ? 100 : pct}%"></i></div>
-      <div class="meta"><span>${metaL}</span><span>${metaR}</span></div>
+      <div class="name">${esc(name)}</div>
+      ${badge}
+      <div class="pline">
+        <div class="pbar"><i style="width:${pct}%"></i></div>
+        <span class="pct">${pct}%</span>
+      </div>
+      <div class="meta"><span>${line}</span></div>
     </div>
-    ${right}
+    <div class="ctrls">${controls.join('')}</div>
   </div>`;
 }
 
@@ -159,7 +179,21 @@ function render() {
   const box = $('items');
   box.innerHTML = state.items.map(rowHtml).join('');
   $('empty').hidden = state.items.length > 0;
+  $('dlCard').hidden = state.items.length === 0;
+  renderHead();
   renderBusy();
+}
+
+function renderHead() {
+  const n = state.items.length;
+  if (!n) return;
+  const done = state.items.filter((i) => i.status === 'done').length;
+  const total = state.items.reduce((a, i) => a + (i.status === 'done' ? 1 : (i.progress || 0)), 0);
+  const pct = Math.round((total / n) * 100);
+  const pl = state.items.find((i) => i.media && i.media.playlist);
+  $('listTitle').textContent = pl ? `Playlist Download (${n} ${n === 1 ? 'item' : 'items'})` : `Downloads (${n} ${n === 1 ? 'item' : 'items'})`;
+  $('listSub').textContent = `${done} of ${n} downloaded · ${pct}% total progress`;
+  $('listBar').style.width = pct + '%';
 }
 
 function update(key) {
@@ -167,6 +201,7 @@ function update(key) {
   if (!item) return;
   const el = document.querySelector(`.row[data-key="${key}"]`);
   if (el) el.outerHTML = rowHtml(item); else render();
+  renderHead();
   renderBusy();
 }
 
@@ -280,6 +315,8 @@ function poll(item) {
         const job = j.job || j;
         item.progress = job.progress || 0;
         item.speed = job.speed || null;
+        item.done = job.done || item.done || null;
+        item.paused = !!job.paused;
         item.total = job.total || (job.size || null);
         item.note = job.note || null;
         if (job.state === 'done') {
@@ -290,6 +327,12 @@ function poll(item) {
           update(item.key);
           try { histAdd(item); } catch {}
           if (!$('histSheet').hidden) renderHistory();
+          return resolve();
+        }
+        if (job.state === 'canceled') {
+          item.status = 'canceled';
+          item.progress = 0;
+          update(item.key);
           return resolve();
         }
         if (job.state === 'error') {
@@ -350,13 +393,33 @@ $('trimEnd').addEventListener('input', readTrim);
 function closeSheet() { $('sheet').hidden = true; state.sheet = null; }
 
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-q],[data-stop],[data-remove],[data-mode],[data-h],[data-save],#sheetClose,#sheet');
+  const t = e.target.closest('[data-q],[data-stop],[data-remove],[data-mode],[data-h],[data-save],[data-pause],[data-resume],[data-cancel],#sheetClose,#sheet');
   if (!t) return;
   if (t.id === 'sheetClose' || t.id === 'sheet') return closeSheet();
   const key = state.sheet;
   const item = state.items.find((i) => i.key === key);
   if (t.dataset.save) return saveItem(t.dataset.save);
   if (t.dataset.q) return openSheet(t.dataset.q);
+  if (t.dataset.pause || t.dataset.resume) {
+    const key2 = t.dataset.pause || t.dataset.resume;
+    const it = state.items.find((i) => i.key === key2);
+    if (!it || !it.jobId) return;
+    const action = t.dataset.pause ? 'pause' : 'resume';
+    it.paused = action === 'pause';
+    update(it.key);
+    fetch('/api/job/' + it.jobId + '/' + action, { method: 'POST' }).catch(() => {});
+    return;
+  }
+  if (t.dataset.cancel) {
+    const it = state.items.find((i) => i.key === t.dataset.cancel);
+    if (it) {
+      if (it.jobId) fetch('/api/job/' + it.jobId + '/cancel', { method: 'POST' }).catch(() => {});
+      it.status = 'canceled';
+      state.items = state.items.filter((i) => i.key !== it.key);
+      render();
+    }
+    return;
+  }
   if (t.dataset.stop) {
     const it = state.items.find((i) => i.key === t.dataset.stop);
     if (it) { it.status = 'stopped'; update(it.key); }
