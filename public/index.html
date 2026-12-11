@@ -40,6 +40,9 @@
     <b>Slayer</b>
     <i>Downloader</i>
   </div>
+  <button class="gear" id="gearBtn" type="button" aria-label="Settings">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 8.9 19.3a1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.7 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.7 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.7a1.7 1.7 0 0 0 1.03-1.56V3a2 2 0 1 1 4 0v.1A1.7 1.7 0 0 0 15.1 4.7a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.3 9c.13.62.65 1.07 1.28 1.07H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1.03z"/></svg>
+  </button>
 </header>
 
 <main>
@@ -108,6 +111,40 @@
       </div>
     </div>
     <div class="hist-list" id="histList"></div>
+  </div>
+</div>
+
+<div class="sheet set" id="setSheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head"><b>Settings</b><button id="setClose" type="button" aria-label="Close">×</button></div>
+
+    <div class="set-row">
+      <div class="set-txt">
+        <b>Notifications</b>
+        <span id="setNotifState">Off</span>
+      </div>
+      <button class="switch" id="setNotif" type="button" role="switch" aria-checked="false" aria-label="Notifications">
+        <i></i>
+      </button>
+    </div>
+
+    <div class="set-row">
+      <div class="set-txt">
+        <b>Download speed</b>
+        <span id="setSpeedVal">Not tested yet</span>
+      </div>
+      <button class="speed-btn" id="speedBtn" type="button">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13.6 2 5 13.2h5.1L9.4 22 19 10.4h-5.4z"/></svg>
+        <span id="speedBtnLabel">Test</span>
+      </button>
+    </div>
+
+    <div class="bolt-stage" id="boltStage" aria-hidden="true">
+      <span class="bolt-ring"></span>
+      <span class="bolt-flash"></span>
+      <svg class="bolt-core" viewBox="0 0 24 24"><path d="M13.6 2 5 13.2h5.1L9.4 22 19 10.4h-5.4z"/></svg>
+    </div>
+    <p class="set-note" id="setNote">Speed is measured from this phone to the server, in Mb/s.</p>
   </div>
 </div>
 

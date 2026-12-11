@@ -604,11 +604,22 @@ const PUSH = { on: false, reg: null };
 
 function pushButton(on) {
   const b = $('notifyBtn');
-  if (!b) return;
-  b.hidden = false;
   PUSH.on = on;
-  b.textContent = on ? 'Notifications on' : 'Notify me';
-  b.classList.toggle('on', on);
+  const off = localStorage.getItem('sld.notif') === 'off';
+  if (b) {
+    b.hidden = false;
+    b.textContent = on ? 'Notifications on' : (off ? 'Notifications off' : 'Notify me');
+    b.classList.toggle('on', on);
+  }
+  const sw = $('setNotif');
+  if (sw) {
+    sw.classList.toggle('on', on);
+    sw.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+  const st = $('setNotifState');
+  if (st) st.textContent = on
+    ? 'On · this phone gets a ping when a download finishes'
+    : 'Off · no ping when a download finishes';
 }
 
 async function pushSetup() {
@@ -636,6 +647,7 @@ async function pushEnable() {
     if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
     const r = await fetch('/api/push/subscribe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON() }) });
     if (!r.ok) throw new Error('save failed');
+    localStorage.setItem('sld.notif', 'on');
     pushButton(true);
     toast('Notifications on. You will hear about a download when it finishes.', 6000);
     fetch('/api/push/test', { method: 'POST' }).catch(() => {});
@@ -644,9 +656,93 @@ async function pushEnable() {
   }
 }
 
+async function pushDisable() {
+  try {
+    const reg = PUSH.reg || await navigator.serviceWorker.ready;
+    let sub = null;
+    try { sub = await reg.pushManager.getSubscription(); } catch {}
+    if (sub) {
+      const endpoint = sub.endpoint;
+      try { await sub.unsubscribe(); } catch {}
+      await fetch('/api/push/unsubscribe', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint }),
+      }).catch(() => {});
+    }
+    localStorage.setItem('sld.notif', 'off');
+    pushButton(false);
+    toast('Notifications off. You will not hear about finished downloads.', 5000);
+  } catch {
+    toast('Could not turn notifications off. Try again.', 5000);
+  }
+}
+
+// ---------------------------------------------------------------- settings
+function setSheet(open) {
+  const sh = $('setSheet');
+  if (!sh) return;
+  sh.hidden = !open;
+  $('gearBtn').classList.toggle('on', open);
+}
+
+function showSpeed(mbps, when) {
+  const val = $('setSpeedVal');
+  if (!val) return;
+  val.innerHTML = '<b class="speed-num">' + mbps.toFixed(1) + '</b> Mb/s';
+  const note = $('setNote');
+  if (note && when) note.textContent = 'Measured ' + when + ' from this phone to the server.';
+}
+
+async function runSpeedTest() {
+  const btn = $('speedBtn'), stage = $('boltStage'), val = $('setSpeedVal'), label = $('speedBtnLabel');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  label.textContent = 'Testing';
+  val.textContent = 'Measuring…';
+  stage.classList.add('run');
+  const note = $('setNote');
+  if (note) note.textContent = 'Measuring the link from this phone to the server...';
+  const t0 = performance.now();
+  let bytes = 0;
+  try {
+    const r = await fetch('/api/speedtest?bytes=6000000&t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) throw new Error('bad');
+    if (r.body && r.body.getReader) {
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.length;
+      }
+    } else {
+      bytes = (await r.arrayBuffer()).byteLength;
+    }
+  } catch {
+    stage.classList.remove('run');
+    btn.disabled = false;
+    label.textContent = 'Test';
+    val.textContent = 'Could not measure. Try again.';
+    return;
+  }
+  const secs = Math.max(0.05, (performance.now() - t0) / 1000);
+  const mbps = (bytes * 8 / 1e6) / secs;
+  // let the bolt finish its beat so the effect is actually seen
+  await new Promise((r) => setTimeout(r, 850));
+  stage.classList.remove('run');
+  btn.disabled = false;
+  label.textContent = 'Again';
+  const when = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  localStorage.setItem('sld.speed', JSON.stringify({ mbps, when }));
+  showSpeed(mbps, when);
+}
+
 function boot() {
   health();
   pushSetup();
+  try {
+    const last = JSON.parse(localStorage.getItem('sld.speed') || 'null');
+    if (last && last.mbps) showSpeed(last.mbps, last.when);
+  } catch {}
   const shared = sharedLink();
   if (shared) {
     $('url').value = shared;
@@ -666,6 +762,11 @@ $('pasteBtn').addEventListener('click', async () => {
   } catch { $('url').focus(); $('hint').textContent = 'Press Ctrl/⌘+V to paste.'; }
 });
 $('notifyBtn').addEventListener('click', () => { if (!PUSH.on) pushEnable(); });
+$('gearBtn').addEventListener('click', () => setSheet($('setSheet').hidden));
+$('setClose').addEventListener('click', () => setSheet(false));
+$('setSheet').addEventListener('click', (e) => { if (e.target === $('setSheet')) setSheet(false); });
+$('setNotif').addEventListener('click', () => { if (PUSH.on) pushDisable(); else pushEnable(); });
+$('speedBtn').addEventListener('click', runSpeedTest);
 $('histBtn').addEventListener('click', openHistory);
 $('histClose').addEventListener('click', () => { $('histSheet').hidden = true; });
 $('histClear').addEventListener('click', () => { histWrite([]); renderHistory(); });

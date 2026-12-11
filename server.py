@@ -1053,6 +1053,33 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.head_only = False
 
+    def _speedtest(self):
+        """Bytes for the in-app speed test: never cached, never compressed, so
+        the number on his phone is the real link speed."""
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        try:
+            size = int(q.get("bytes", ["6000000"])[0])
+        except Exception:
+            size = 6000000
+        size = max(200000, min(12000000, size))
+        chunk = os.urandom(65536)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+        self.send_header("Content-Encoding", "identity")
+        self.end_headers()
+        if getattr(self, "head_only", False):
+            return
+        left = size
+        try:
+            while left > 0:
+                n = min(left, len(chunk))
+                self.wfile.write(chunk[:n])
+                left -= n
+        except Exception:
+            pass
+
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
         if path == "/api/health":
@@ -1065,6 +1092,8 @@ class Handler(BaseHTTPRequestHandler):
                                                   for p in PLATFORMS]})
         if path == "/api/push/key":
             return self._json(200, {"ok": True, "key": vapid_public_key()})
+        if path == "/api/speedtest":
+            return self._speedtest()
         if path == "/api/platforms":
             return self._json(200, {"platforms": [{"id": p["id"], "name": p["name"]} for p in PLATFORMS]})
         if path.startswith("/api/job/"):
@@ -1108,6 +1137,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/push/test":
             n = push_send("Slayer Downloader", "Notifications are on. This is a test.", "/", "sld-test")
             return self._json(200, {"ok": n > 0, "sent": n})
+        if path == "/api/push/unsubscribe":
+            data = self._body()
+            ep = ((data.get("subscription") or {}).get("endpoint")) or data.get("endpoint") or ""
+            items = push_load()
+            left = [x for x in items if (x.get("endpoint") or "") != ep]
+            push_save(left)
+            return self._json(200, {"ok": True, "removed": len(items) - len(left)})
+        if path.startswith("/api/speedtest"):
+            return self._speedtest()
         if path.startswith("/api/job/") and path.rstrip("/").endswith(("/pause", "/resume", "/cancel")):
             parts = path.strip("/").split("/")
             jid, action = parts[2], parts[3]
