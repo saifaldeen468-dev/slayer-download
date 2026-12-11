@@ -30,8 +30,11 @@ COOKIE_DIR = os.environ.get("SLD_COOKIE_DIR", os.path.join(STATE_DIR, "cookies")
 YTDLP = os.environ.get("SLD_YTDLP", "yt-dlp")
 FFMPEG = os.environ.get("SLD_FFMPEG", "ffmpeg")
 
+# YouTube is deliberately not supported any more: the user asked for it to be
+# removed, so a YouTube link is answered plainly instead of being attempted.
+YOUTUBE_OFF = {"id": "youtube", "name": "YouTube", "hosts": [], "off": True}
+
 PLATFORMS = [
-    {"id": "youtube", "name": "YouTube", "hosts": ["youtube.com", "youtu.be", "m.youtube.com", "music.youtube.com"]},
     {"id": "tiktok", "name": "TikTok", "hosts": ["tiktok.com", "vm.tiktok.com", "vt.tiktok.com"]},
     {"id": "instagram", "name": "Instagram", "hosts": ["instagram.com", "instagr.am"]},
     {"id": "pinterest", "name": "Pinterest", "hosts": ["pinterest.com", "pin.it", "pinterest.co.uk", "pinterest.de"]},
@@ -112,6 +115,8 @@ def detect(url):
         host = host[4:]
     # Pinterest runs a separate domain per country (pinterest.ca, .co.uk, .fr ...)
     # and every one of them serves the same pins.
+    if host == "youtube.com" or host.endswith(".youtube.com") or host in ("youtu.be", "youtube-nocookie.com"):
+        return YOUTUBE_OFF
     if host.startswith("pinterest.") or host == "pin.it":
         return next((p for p in PLATFORMS if p["id"] == "pinterest"), None)
     for p in PLATFORMS:
@@ -125,7 +130,6 @@ def detect(url):
 # are the first path segments that mean "this is a single item, not an account".
 ITEM_PATHS = {
     "instagram": {"p", "reel", "reels", "tv", "stories", "share", "explore", "accounts", "direct", "s"},
-    "youtube": {"watch", "playlist", "shorts", "embed", "live", "results", "feed", "hashtag", "clip"},
     "facebook": {"watch", "reel", "reels", "videos", "video.php", "story.php", "permalink.php",
                  "share", "photo", "photos", "groups", "events", "marketplace", "login"},
     "twitter": {"i", "status", "search", "hashtag", "home", "explore", "intent"},
@@ -136,7 +140,6 @@ ITEM_PATHS = {
 PROFILE_HINT = {
     "instagram": "That is a profile link, not a post. Open the post you want, tap the ... button on it, then Copy link, and paste that.",
     "tiktok": "That is a profile link, not a video. Open the video, tap Share, then Copy link.",
-    "youtube": "That is a channel link, not a video. Open the video you want and copy its link.",
     "facebook": "That is a profile link, not a video. Open the video, tap Share, then Copy link.",
     "pinterest": "That is a profile link, not a pin. Open the pin, tap Share, then Copy link.",
     "twitter": "That is a profile link, not a post. Open the post, tap Share, then Copy link.",
@@ -155,8 +158,6 @@ def looks_like_profile(platform_id, url):
     first = segs[0].lower()
     if first in ITEM_PATHS.get(platform_id, ()):
         return False
-    if platform_id == "youtube" and first.startswith("@"):
-        return len(segs) == 1
     if platform_id == "tiktok" and first.startswith("@") and len(segs) >= 2:
         return False
     if platform_id == "twitter" and len(segs) >= 2 and segs[1].lower() == "status":
@@ -290,11 +291,6 @@ def info_usable(url):
 def friendly(platform_id, code):
     """Plain-English failure text per platform, instead of a generic error."""
     table = {
-        ("youtube", "ip_block"): "YouTube is refusing our server right now. Try again in a few minutes.",
-        ("youtube", "auth"): "YouTube is asking this server to sign in. Try again shortly.",
-        ("youtube", "network"): "YouTube did not answer our server in time. Try again.",
-        ("youtube", "gone"): "That video is private, removed or region-locked.",
-        ("youtube", "noaudio"): "That video has no sound, so there is no MP3 to make.",
         ("tiktok", "auth"): "TikTok is rate-limiting our server. Try again in a minute.",
         ("tiktok", "gone"): "That TikTok post is private, deleted or region-locked.",
         ("tiktok", "noaudio"): "That TikTok post has no sound, so there is no MP3 to make.",
@@ -315,7 +311,6 @@ def friendly(platform_id, code):
         return msg
     # never let a raw "Something went wrong" reach a row
     return {
-        "youtube": "YouTube refused that link. Try again in a few minutes.",
         "tiktok": "TikTok did not give us that post. It may be private or rate-limited.",
         "instagram": "Instagram did not give us that post. It may be private or need a login.",
         "pinterest": "Pinterest did not give us that pin.",
@@ -407,12 +402,12 @@ def _try_client(url, platform_id, client, timeout=20):
 
 def resolve(url, platform_id):
     """Walk the client chain, prefer a client that also yields audio, stop early."""
-    clients = YT_CLIENTS if platform_id == "youtube" else [""]
+    clients = [""]
     deadline = time.time() + RESOLVE_BUDGET
     last = None
     fallback = None
     fails = 0
-    attempts = [(c, False) for c in clients] + ([(clients[0], True)] if platform_id == "youtube" else [])
+    attempts = [(c, False) for c in clients]
     for client, retry in attempts:
         if time.time() > deadline:
             break
@@ -421,8 +416,6 @@ def resolve(url, platform_id):
             last = classify(err or out)
             if last["code"] in ("ip_block", "auth", "network"):
                 fails += 1
-                if fails >= 2 and platform_id == "youtube":
-                    break
                 continue
             # a failed lookup does not turn the chip red; only a real download does
             last["ok"] = False
@@ -441,19 +434,6 @@ def resolve(url, platform_id):
             code = "novideo" if not has_video else "gone"
             last = {"ok": False, "code": code,
                     "message": friendly(platform_id, code) or "No downloadable file in that link."}
-            continue
-        if platform_id == "youtube" and not usable_media(media):
-            last = {"ok": False, "code": "ip_block",
-                    "message": friendly(platform_id, "ip_block") or "YouTube is refusing our server right now."}
-            fails += 1
-            if fails >= 2:
-                break
-            continue
-        if platform_id == "youtube" and not has_audio(info):
-            if fallback is None or not fallback[3]:
-                fallback = (client, media, out, True)
-            last = {"ok": False, "code": "ip_block",
-                    "message": friendly(platform_id, "ip_block")}
             continue
         YT_CLIENT["value"] = client
         info_save(url, out, client)
@@ -568,10 +548,7 @@ def _download(job):
     ipath, iclient = info_usable(job["url"])
     if ipath:
         cmd += ["--load-info-json", ipath]   # skips a second full extraction
-        if iclient and job["platform"] == "youtube":
-            cmd += ["--extractor-args", "youtube:player_client=" + iclient]
-    elif job["platform"] == "youtube" and YT_CLIENT.get("value"):
-        cmd += ["--extractor-args", "youtube:player_client=" + YT_CLIENT["value"]]
+
     ff = ["--ffmpeg-location", FFMPEG] if "/" in FFMPEG else []
     if job["mode"] == "audio":
         cmd += ["-x", "--audio-format", "mp3", "--audio-quality", "0"] + ff
@@ -942,9 +919,6 @@ PROBE_CLIENTS = ["", "tv_embedded", "tv_simply", "web_safari", "web_embedded", "
 def job_selector(job):
     """Format string for a job. The android_vr client only exposes combined
     streams, so ask for one file there instead of video+audio."""
-    if job["platform"] == "youtube" and YT_CLIENT.get("value") == "android_vr":
-        h = job["height"] or 0
-        return "b[height<=%d]/b" % h if h else "b"
     return selector(job["mode"], job["height"])
 
 
@@ -1131,6 +1105,9 @@ class Handler(BaseHTTPRequestHandler):
             if not p:
                 return self._json(400, {"ok": False, "code": "unsupported",
                                         "message": "That link is not from a supported site."})
+            if p.get("off"):
+                return self._json(422, {"ok": False, "code": "unsupported", "platform": p["id"],
+                                        "message": "YouTube is not supported here. Use Instagram, TikTok, Pinterest, Facebook or X."})
             if looks_like_profile(p["id"], url):
                 return self._json(422, {"ok": False, "code": "profile", "platform": p["id"],
                                         "platformName": p["name"],
@@ -1197,6 +1174,9 @@ class Handler(BaseHTTPRequestHandler):
             p = detect(url)
             if not p:
                 return self._json(400, {"ok": False, "code": "unsupported", "message": "That link is not supported."})
+            if p.get("off"):
+                return self._json(422, {"ok": False, "code": "unsupported",
+                                        "message": "YouTube is not supported here. Use Instagram, TikTok, Pinterest, Facebook or X."})
             if looks_like_profile(p["id"], url):
                 return self._json(422, {"ok": False, "code": "profile",
                                         "message": PROFILE_HINT.get(p["id"], "That is a profile link, not a single post. Open the post itself and copy its link.")})

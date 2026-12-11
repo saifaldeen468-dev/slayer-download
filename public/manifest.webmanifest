@@ -1,7 +1,7 @@
 {
   "name": "Slayer Downloader",
   "short_name": "Slayer Downloader",
-  "description": "Download video or audio from YouTube, TikTok, Instagram, Facebook and Pinterest.",
+  "description": "Download video or audio from Instagram, TikTok, Pinterest, Facebook and X.",
   "lang": "en",
   "dir": "ltr",
   "start_url": "/?src=homescreen",
