@@ -19,6 +19,7 @@ import time
 import socket
 import urllib.parse
 import urllib.request
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -1298,6 +1299,9 @@ def main():
     sweep_temp(600)
     threading.Thread(target=sweep_loop, daemon=True).start()
     srv = Server((HOST, PORT), Handler)
+    if os.environ.get("SLD_OPEN_BROWSER") == "1":
+        # Local build: the window he double-clicked should end up on the page.
+        threading.Timer(1.5, lambda: webbrowser.open("http://127.0.0.1:%d/" % PORT)).start()
     print("SLD listening on http://%s:%d" % (HOST, PORT), flush=True)
     srv.serve_forever()
 
