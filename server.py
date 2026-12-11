@@ -225,6 +225,8 @@ def shape(info, platform_id):
 
     qualities = []
     for h in sorted(by_height, reverse=True):
+        if h > MAX_HEIGHT:
+            continue
         f = by_height[h]
         qualities.append({"height": h, "label": "%dp" % h, "fps": f.get("fps"),
                           "ext": f.get("ext") or "mp4", "size": pick_size(f),
@@ -508,6 +510,9 @@ MAX_ACTIVE = int(os.environ.get("SLD_MAX_ACTIVE", "1"))
 # can be switched off entirely with SLD_TRANSCODE=0.
 TRANSCODE_ON = os.environ.get("SLD_TRANSCODE", "1") not in ("0", "off", "no")
 TRANSCODE_HEIGHT = int(os.environ.get("SLD_TRANSCODE_HEIGHT", "720"))
+# Nothing above this is offered or fetched: it is what keeps a download inside
+# the free plan's budget.
+MAX_HEIGHT = int(os.environ.get("SLD_MAX_HEIGHT", "720"))
 JOB_TIMEOUT = int(os.environ.get("SLD_JOB_TIMEOUT", "480"))
 STALL_TIMEOUT = int(os.environ.get("SLD_STALL_TIMEOUT", "150"))
 FILE_TTL = 45 * 60
@@ -1203,7 +1208,10 @@ class Handler(BaseHTTPRequestHandler):
                 trim = {}
             if not (trim.get("end") and trim["end"] > trim.get("start", 0)):
                 trim = {}
-            job = new_job(url, p["id"], mode, int(data.get("height") or 0) or None, data.get("title") or "", trim)
+            want = int(data.get("height") or 0) or None
+            if want and want > MAX_HEIGHT:
+                want = MAX_HEIGHT
+            job = new_job(url, p["id"], mode, want, data.get("title") or "", trim)
             return self._json(200, {"ok": True, "job": job_view(job)})
         return self._json(404, {"ok": False, "message": "not found"})
 
