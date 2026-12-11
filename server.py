@@ -503,7 +503,11 @@ JOBS = {}
 QUEUE = []
 LOCK = threading.Lock()
 ACTIVE = [0]
-MAX_ACTIVE = int(os.environ.get("SLD_MAX_ACTIVE", "3"))
+MAX_ACTIVE = int(os.environ.get("SLD_MAX_ACTIVE", "1"))
+# The free plan gives a quarter of a CPU. Transcoded output is capped low and
+# can be switched off entirely with SLD_TRANSCODE=0.
+TRANSCODE_ON = os.environ.get("SLD_TRANSCODE", "1") not in ("0", "off", "no")
+TRANSCODE_HEIGHT = int(os.environ.get("SLD_TRANSCODE_HEIGHT", "720"))
 JOB_TIMEOUT = int(os.environ.get("SLD_JOB_TIMEOUT", "480"))
 STALL_TIMEOUT = int(os.environ.get("SLD_STALL_TIMEOUT", "150"))
 FILE_TTL = 45 * 60
@@ -664,7 +668,7 @@ def _download(job):
     try:
         pre = ffprobe_streams(full)
         vcodec = (pre.get("video") or "").lower()
-        if vcodec.startswith(("vp9", "vp09", "av01", "av1")):
+        if vcodec.startswith(("vp9", "vp09", "av01", "av1")) and TRANSCODE_ON:
             fixed = os.path.join(d, "h264.mp4")
             ff = FFMPEG if os.path.isfile(FFMPEG) else (shutil.which("ffmpeg") or "ffmpeg")
             acopy = ["-c:a", "copy"] if (pre.get("audio") or "").lower() in ("aac", "mp3") else (
@@ -672,7 +676,7 @@ def _download(job):
             # the free plan kills ffmpeg above a small memory ceiling, so keep
             # it single-threaded, scale to 1280 and encode light
             cmd3 = [ff, "-y", "-v", "error", "-threads", "1", "-i", full,
-                    "-vf", "scale=-2:'min(1280,ih)'",
+                    "-vf", "scale=-2:'min(%d,ih)'" % TRANSCODE_HEIGHT,
                     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-threads", "1",
                     "-movflags", "+faststart"] + acopy + [fixed]
             rr = subprocess.run(cmd3, capture_output=True, timeout=600)
@@ -688,6 +692,12 @@ def _download(job):
                 full = fixed
     except Exception:
         pass
+    if not TRANSCODE_ON:
+        try:
+            if (ffprobe_streams(full).get("video") or "").lower().startswith(("vp9", "vp09", "av01", "av1")):
+                job["note"] = "This source only had a format iPhone cannot play, and converting is switched off on this server."
+        except Exception:
+            pass
     if job["mode"] != "muted":
         try:
             probe = ffprobe_streams(full)
