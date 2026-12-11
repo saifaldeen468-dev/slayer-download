@@ -6,7 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # yt-dlp[default] carries the impersonation extras that TikTok needs.
-RUN pip install --no-cache-dir -U "yt-dlp[default]"
+RUN pip install --no-cache-dir -U "yt-dlp[default]" pywebpush
 
 WORKDIR /app
 COPY . /app
@@ -16,6 +16,9 @@ ENV PORT=8080 \
     SLD_STATE_DIR=/tmp/sld \
     SLD_COOKIE_DIR=/tmp/sld/cookies \
     SLD_MAX_ACTIVE=1 \
+    SLD_TRANSCODE=0 \
+    SLD_MAX_HEIGHT=720 \
+    SLD_TRANSCODE_HEIGHT=720 \
     PYTHONUNBUFFERED=1
 RUN mkdir -p /tmp/sld/cookies
 
