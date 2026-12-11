@@ -120,6 +120,49 @@ def detect(url):
                 return p
     return None
 
+# A profile or channel link is not something we can download, and telling the
+# user "that post may be private" when they pasted an account is a lie. These
+# are the first path segments that mean "this is a single item, not an account".
+ITEM_PATHS = {
+    "instagram": {"p", "reel", "reels", "tv", "stories", "share", "explore", "accounts", "direct", "s"},
+    "youtube": {"watch", "playlist", "shorts", "embed", "live", "results", "feed", "hashtag", "clip"},
+    "facebook": {"watch", "reel", "reels", "videos", "video.php", "story.php", "permalink.php",
+                 "share", "photo", "photos", "groups", "events", "marketplace", "login"},
+    "twitter": {"i", "status", "search", "hashtag", "home", "explore", "intent"},
+    "tiktok": {"video", "t", "music", "tag", "discover", "foryou", "live"},
+    "pinterest": {"pin", "search", "ideas", "today"},
+}
+
+PROFILE_HINT = {
+    "instagram": "That is a profile link, not a post. Open the post you want, tap the ... button on it, then Copy link, and paste that.",
+    "tiktok": "That is a profile link, not a video. Open the video, tap Share, then Copy link.",
+    "youtube": "That is a channel link, not a video. Open the video you want and copy its link.",
+    "facebook": "That is a profile link, not a video. Open the video, tap Share, then Copy link.",
+    "pinterest": "That is a profile link, not a pin. Open the pin, tap Share, then Copy link.",
+    "twitter": "That is a profile link, not a post. Open the post, tap Share, then Copy link.",
+}
+
+
+def looks_like_profile(platform_id, url):
+    """True when the link points at an account or channel, not one item."""
+    try:
+        parts = urllib.parse.urlparse(url.strip())
+    except Exception:
+        return False
+    segs = [x for x in (parts.path or "").split("/") if x]
+    if not segs:
+        return False
+    first = segs[0].lower()
+    if first in ITEM_PATHS.get(platform_id, ()):
+        return False
+    if platform_id == "youtube" and first.startswith("@"):
+        return len(segs) == 1
+    if platform_id == "tiktok" and first.startswith("@") and len(segs) >= 2:
+        return False
+    if platform_id == "twitter" and len(segs) >= 2 and segs[1].lower() == "status":
+        return False
+    return len(segs) == 1
+
 
 def cookie_args(platform):
     f = os.path.join(COOKIE_DIR, platform + ".txt")
@@ -133,8 +176,10 @@ def classify(text):
          "noaudio", "That video has no sound, so there is no MP3 to make. Download it as video."),
         (r"confirm you.?re not a bot|sign in to confirm", "ip_block",
          "The site refused this server (bot check). Needs cookies or a proxy."),
+        (r"no video formats found", "novideo",
+         "That post has no video in it, so there is nothing to download."),
         (r"private video|video unavailable|not available|has been removed|does not exist|"
-         r"no video formats found|unable to find|404|410", "gone", "That content is gone or private."),
+         r"unable to find|404|410", "gone", "That content is gone or private."),
         (r"login required|log in|rate.?limit|429|too many requests|blocked", "auth",
          "The site wants a login, or it rate-limited us."),
         (r"unsupported url|no suitable extractor", "unsupported", "That link is not supported."),
@@ -254,6 +299,9 @@ def friendly(platform_id, code):
         ("instagram", "noaudio"): "That Instagram video has no sound, so there is no MP3 to make. Download it as video.",
         ("instagram", "auth"): "Instagram wants a login for that post.",
         ("instagram", "gone"): "That Instagram post is private or deleted.",
+        ("instagram", "novideo"): "That Instagram post is a photo post, not a video. Slayer downloads videos and audio only.",
+        ("pinterest", "novideo"): "That Pinterest pin is an image, not a video.",
+        ("twitter", "novideo"): "That X post has no video in it, so there is nothing to download.",
         ("facebook", "auth"): "That Facebook video needs a login.",
         ("twitter", "auth"): "X wants a login for that post. Try a public post, or send me the link to check.",
         ("twitter", "gone"): "That X post is deleted, private or has no video.",
@@ -271,6 +319,7 @@ def friendly(platform_id, code):
         "pinterest": "Pinterest did not give us that pin.",
         "facebook": "Facebook did not give us that video.",
         "twitter": "X did not give us that post. It may be private or need a login.",
+        "novideo": "That post has no video in it, so there is nothing to download.",
     }.get(platform_id)
 YT_CLIENTS = ["", "tv_embedded", "android", "android_vr", "web_safari", "mweb", "ios", "tv_simply", "web_embedded"]
 
@@ -384,8 +433,12 @@ def resolve(url, platform_id):
             last = {"ok": False, "code": "unknown", "message": "Could not read that link."}
             continue
         if not media["qualities"]:
-            last = {"ok": False, "code": "gone",
-                    "message": friendly(platform_id, "gone") or "No downloadable file in that link."}
+            # Nothing playable: either the post is a photo post (Instagram
+            # carousels of images, image pins) or the content is really gone.
+            has_video = any(f.get("vcodec") not in (None, "none") for f in (info.get("formats") or []))
+            code = "novideo" if not has_video else "gone"
+            last = {"ok": False, "code": code,
+                    "message": friendly(platform_id, code) or "No downloadable file in that link."}
             continue
         if platform_id == "youtube" and not usable_media(media):
             last = {"ok": False, "code": "ip_block",
@@ -1034,6 +1087,10 @@ class Handler(BaseHTTPRequestHandler):
             if not p:
                 return self._json(400, {"ok": False, "code": "unsupported",
                                         "message": "That link is not from a supported site."})
+            if looks_like_profile(p["id"], url):
+                return self._json(422, {"ok": False, "code": "profile", "platform": p["id"],
+                                        "platformName": p["name"],
+                                        "message": PROFILE_HINT.get(p["id"], "That is a profile link, not a single post. Open the post itself and copy its link.")})
             res = None
             if is_playlist_url(url) or p["id"] == "instagram":
                 res = resolve_playlist(url, p["id"])
@@ -1087,6 +1144,9 @@ class Handler(BaseHTTPRequestHandler):
             p = detect(url)
             if not p:
                 return self._json(400, {"ok": False, "code": "unsupported", "message": "That link is not supported."})
+            if looks_like_profile(p["id"], url):
+                return self._json(422, {"ok": False, "code": "profile",
+                                        "message": PROFILE_HINT.get(p["id"], "That is a profile link, not a single post. Open the post itself and copy its link.")})
             mode = data.get("mode") if data.get("mode") in ("video", "muted", "audio") else "video"
             trim = data.get("trim") or {}
             try:
