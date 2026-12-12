@@ -37,6 +37,9 @@ if os.environ.get("SLD_YTDLP_MODULE") == "1":
 else:
     YTDLP = [YTDLP]
 FFMPEG = os.environ.get("SLD_FFMPEG", "ffmpeg")
+# Stamped into /api/health so a running deployment can be told apart from an
+# older one at a glance.
+BUILD = os.environ.get("SLD_BUILD", "2026-12-12-ui")
 
 # YouTube is deliberately not supported any more: the user asked for it to be
 # removed, so a YouTube link is answered plainly instead of being attempted.
@@ -1095,7 +1098,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             st = HEALTH.state
             broken = [k for k, v in (st["canary"] or {}).items() if not v["ok"] and v["code"] != "gone"]
-            return self._json(200, {"ok": not broken, "ytdlp": st["ytdlp"], "lastUpdate": st["lastUpdate"],
+            return self._json(200, {"ok": not broken, "build": BUILD, "ytdlp": st["ytdlp"], "lastUpdate": st["lastUpdate"],
                                     "lastUpdateCheck": st["lastCheck"], "lastRollback": st["lastRollback"],
                                     "canary": st["canary"], "broken": broken,
                                     "platforms": [dict(id=p["id"], name=p["name"], **platform_chip(p["id"]))

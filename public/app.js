@@ -103,7 +103,7 @@ async function health() {
     const downs = (h.platforms || []).filter((p) => p.state === 'down').map((p) => NAMES[p.id] || p.id);
     $('dot').classList.remove('bad');
     $('statusText').textContent = downs.length ? ('Ready · ' + downs.join(', ') + ' down') : 'Ready';
-    if ($('ver')) $('ver').textContent = h.ytdlp ? `yt-dlp ${h.ytdlp}` : '';
+    if ($('ver')) $('ver').textContent = (h.ytdlp ? `yt-dlp ${h.ytdlp}` : '') + (h.build ? ` · ui ${h.build}` : '');
     renderPlatforms();
   } catch {
     $('dot').classList.add('bad');
