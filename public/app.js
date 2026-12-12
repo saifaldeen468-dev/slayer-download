@@ -159,8 +159,8 @@ function rowHtml(item) {
   const name = item.status === 'resolving' ? (item.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 38) + '…') : fileName(item);
 
   return `<div class="row" data-key="${item.key}">
-    <div class="thumb">${thumb}${dur}</div>
-    <div class="body">
+    <div class="thumb" data-q="${item.key}">${thumb}${dur}</div>
+    <div class="body" data-q="${item.key}">
       <div class="name">${esc(name)}</div>
       ${badge}
       <div class="pline">

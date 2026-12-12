@@ -18,6 +18,7 @@ import threading
 import time
 import socket
 import urllib.parse
+import sys
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +30,12 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 STATE_DIR = os.environ.get("SLD_STATE_DIR", "/data")
 COOKIE_DIR = os.environ.get("SLD_COOKIE_DIR", os.path.join(STATE_DIR, "cookies"))
 YTDLP = os.environ.get("SLD_YTDLP", "yt-dlp")
+# The local build ships yt-dlp as a Python package inside the portable
+# interpreter instead of a standalone exe, so it can be run as a module.
+if os.environ.get("SLD_YTDLP_MODULE") == "1":
+    YTDLP = [sys.executable, "-m", "yt_dlp"]
+else:
+    YTDLP = [YTDLP]
 FFMPEG = os.environ.get("SLD_FFMPEG", "ffmpeg")
 
 # YouTube is deliberately not supported any more: the user asked for it to be
@@ -227,11 +234,13 @@ def shape(info, platform_id):
 
     qualities = []
     for h in sorted(by_height, reverse=True):
-        if h > MAX_HEIGHT:
-            continue
         f = by_height[h]
+        progressive = f.get("vcodec") not in (None, "none") and f.get("acodec") not in (None, "none")
+        if h > MAX_HEIGHT and (h > PROGRESSIVE_MAX or not progressive):
+            continue
         qualities.append({"height": h, "label": "%dp" % h, "fps": f.get("fps"),
                           "ext": f.get("ext") or "mp4", "size": pick_size(f),
+                          "progressive": progressive,
                           "hasAudio": f.get("acodec") not in (None, "none") or bool(audio)})
     if not qualities:
         cand = sorted([f for f in formats if f.get("url")], key=lambda f: pick_size(f) or 0, reverse=True)
@@ -340,7 +349,7 @@ PLAYLIST_MAX = 25
 
 def resolve_playlist(url, platform_id):
     """Expand a playlist link into individual items (capped)."""
-    cmd = [YTDLP, "--yes-playlist", "--flat-playlist", "--no-warnings", "--no-call-home",
+    cmd = YTDLP + ["--yes-playlist", "--flat-playlist", "--no-warnings", "--no-call-home",
            "--socket-timeout", "15", "--playlist-end", str(PLAYLIST_MAX), "-J"]
     cmd += cookie_args(platform_id) + [url]
     code, out, err = run(cmd, timeout=40)
@@ -393,7 +402,7 @@ def usable_media(media):
 
 
 def _try_client(url, platform_id, client, timeout=20):
-    cmd = [YTDLP, "--no-playlist", "--no-warnings", "--no-call-home", "--socket-timeout", "15",
+    cmd = YTDLP + ["--no-playlist", "--no-warnings", "--no-call-home", "--socket-timeout", "15",
            "--ignore-no-formats-error", "-J"]
     if client:
         cmd += ["--extractor-args", "youtube:player_client=" + client]
@@ -452,7 +461,7 @@ def resolve(url, platform_id):
     return last
 
 
-def selector(mode, height):
+def selector(mode, height, progressive=False):
     """Format string for a job.
 
     With sound we take a combined stream first: sites like TikTok already ship
@@ -461,6 +470,14 @@ def selector(mode, height):
     """
     if mode == "audio":
         return "ba/b"
+    if progressive:
+        # One file only: never a video stream plus a separate audio stream,
+        # because merging is what pushes a 256 MB container over the edge.
+        h = height or PROGRESSIVE_MAX
+        return ("b[ext=mp4][acodec!=none][vcodec!=none][height<=%d]/"
+                "b[acodec!=none][vcodec!=none][height<=%d]/"
+                "b[height<=%d][acodec!=none][vcodec!=none]/"
+                % (h, h, h)) + selector(mode, min(h, MAX_HEIGHT))
     if mode == "muted":
         return "bv*[height<=%d]/b[height<=%d]" % (height, height) if height else "bv*/b"
     if height:
@@ -494,17 +511,20 @@ TRANSCODE_HEIGHT = int(os.environ.get("SLD_TRANSCODE_HEIGHT", "720"))
 # Nothing above this is offered or fetched: it is what keeps a download inside
 # the free plan's budget.
 MAX_HEIGHT = int(os.environ.get("SLD_MAX_HEIGHT", "720"))
+# Above the default cap only a single progressive file is offered: no merge step,
+# so the free plan's 256 MB never has to hold two streams plus ffmpeg at once.
+PROGRESSIVE_MAX = int(os.environ.get("SLD_PROGRESSIVE_MAX", "1080"))
 JOB_TIMEOUT = int(os.environ.get("SLD_JOB_TIMEOUT", "480"))
 STALL_TIMEOUT = int(os.environ.get("SLD_STALL_TIMEOUT", "150"))
 FILE_TTL = 45 * 60
 PROG = re.compile(r"SLDPROG (\d+) (\d+|NA) (\d+|NA) ([\d.]+|NA) (\d+|NA)")
 
 
-def new_job(url, platform, mode, height, title, trim=None):
+def new_job(url, platform, mode, height, title, trim=None, progressive=False):
     jid = "%08x%04x" % (int(time.time() * 1000) & 0xFFFFFFFF, hash(url) & 0xFFFF)
     job = {"id": jid, "url": url, "platform": platform, "mode": mode, "height": height,
            "title": title, "state": "queued", "progress": 0.0, "speed": None, "eta": None,
-           "trim": trim or {},
+           "trim": trim or {}, "progressive": bool(progressive),
            "total": None, "size": None, "error": None, "file": None, "filename": None,
            "mime": None, "created": time.time()}
     with LOCK:
@@ -539,7 +559,7 @@ def _download(job):
     job["dir"] = d
     job["state"] = "running"
     out = os.path.join(d, "media.%(ext)s")
-    cmd = [YTDLP, "--no-playlist", "--no-warnings", "--newline", "--no-part",
+    cmd = YTDLP + ["--no-playlist", "--no-warnings", "--newline", "--no-part",
            "--socket-timeout", "20", "--retries", "3",
            "-f", job_selector(job), "-o", out,
            "--progress-template",
@@ -920,7 +940,7 @@ PROBE_CLIENTS = ["", "tv_embedded", "tv_simply", "web_safari", "web_embedded", "
 def job_selector(job):
     """Format string for a job. The android_vr client only exposes combined
     streams, so ask for one file there instead of video+audio."""
-    return selector(job["mode"], job["height"])
+    return selector(job["mode"], job["height"], job.get("progressive", False))
 
 
 def job_view(job):
@@ -943,7 +963,7 @@ class Health:
         del self.state["history"][20:]
 
     def version(self):
-        code, out, _ = run([YTDLP, "--version"], timeout=25)
+        code, out, _ = run(YTDLP + ["--version"], timeout=25)
         return out.strip().splitlines()[-1] if code == 0 and out.strip() else None
 
     def canary(self):
@@ -952,7 +972,7 @@ class Health:
             url = os.environ.get("SLD_CANARY_" + p["id"].upper())
             if not url:
                 continue
-            code, _, err = run([YTDLP, "--no-playlist", "--no-warnings", "--socket-timeout", "20",
+            code, _, err = run(YTDLP + ["--no-playlist", "--no-warnings", "--socket-timeout", "20",
                                 "-J", url], timeout=75)
             if code == 0:
                 out[p["id"]] = {"ok": True, "code": "ok", "checkedAt": int(time.time() * 1000)}
@@ -1190,9 +1210,14 @@ class Handler(BaseHTTPRequestHandler):
             if not (trim.get("end") and trim["end"] > trim.get("start", 0)):
                 trim = {}
             want = int(data.get("height") or 0) or None
+            progressive = False
             if want and want > MAX_HEIGHT:
-                want = MAX_HEIGHT
-            job = new_job(url, p["id"], mode, want, data.get("title") or "", trim)
+                # The UI only offers a height above the cap when the source has
+                # a single progressive file there, so this is the merge-free path.
+                progressive = True
+                if want > PROGRESSIVE_MAX:
+                    want = PROGRESSIVE_MAX
+            job = new_job(url, p["id"], mode, want, data.get("title") or "", trim, progressive)
             return self._json(200, {"ok": True, "job": job_view(job)})
         return self._json(404, {"ok": False, "message": "not found"})
 
