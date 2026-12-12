@@ -39,7 +39,7 @@ else:
 FFMPEG = os.environ.get("SLD_FFMPEG", "ffmpeg")
 # Stamped into /api/health so a running deployment can be told apart from an
 # older one at a glance.
-BUILD = os.environ.get("SLD_BUILD", "2026-12-12-ui")
+BUILD = os.environ.get("SLD_BUILD", "2026-12-12b")
 
 # YouTube is deliberately not supported any more: the user asked for it to be
 # removed, so a YouTube link is answered plainly instead of being attempted.

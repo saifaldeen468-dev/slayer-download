@@ -147,7 +147,7 @@ footer{max-width:560px;margin:18px auto 0;display:flex;align-items:center;justif
 .status{display:flex;align-items:center;gap:7px;background:none;border:0;color:var(--muted);font-family:inherit;font-size:12px;cursor:pointer;padding:0}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 8px rgba(52,211,153,.8)}
 .dot.bad{background:var(--red);box-shadow:0 0 8px rgba(248,113,113,.8)}
-.ver{color:var(--dim);font-size:11px}
+.ver{color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:46vw;text-align:right}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .install{
   position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:20;
